@@ -7389,6 +7389,11 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
             maxListings: Math.max(1, Math.min(Number(mCfg.maxListings) || 3, 3)) // mod：smart 同时最多 3 单（原硬钳 1 单）
           }
         : mCfg;
+      if (snap.listings.length >= 30) {
+        // mod：服务端总挂单上限 30，圣物/卡单占满时钻单挂不出去，提示清理
+        if (manual) addLog('总挂单已达 30 单上限，请先撤掉部分圣物/卡挂单再卖钻');
+        return false;
+      }
       const plan = P.planAutoGemListing({
         enabled: Boolean(effectiveMarketCfg.autoSellGem),
         manual,
@@ -7396,7 +7401,9 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
         invGem: g.inv?.gem || 0,
         gemBound: g.gemBound || 0,
         marketCfg: effectiveMarketCfg,
-        myListingsCount: snap.listings.length,
+        // mod 修复：同时挂单上限只数钻单。原版拿全部挂单数（含圣物/卡）比上限，
+        // 圣物单占满时钻单永远挂不出去（实测 25 单圣物 vs 上限 3 单被永久拦截）
+        myListingsCount: snap.listings.filter((l) => l && l.kind === 'gem').length,
         marketRef: snap.orderBook,
         nowMs: Date.now(),
         lastListAtMs: runtime.lastMarketListAt
