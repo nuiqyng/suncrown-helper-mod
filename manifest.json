@@ -13,28 +13,21 @@
   "content_scripts": [
     {
       "js": [
-        "main.bundle.js"
-      ],
-      "matches": [
-        "https://suncrown.tapegame.org/*"
-      ],
-      "run_at": "document_start",
-      "world": "MAIN"
-    },
-    {
-      "js": [
         "content-bridge.js"
       ],
       "matches": [
         "https://suncrown.tapegame.org/*"
       ],
-      "run_at": "document_idle",
+      "run_at": "document_start",
       "world": "ISOLATED"
     }
   ],
-  "description": "烈日王城 (Suncrown) 本地合规自动化辅助 mod 版：全局 A* 寻路、无缝切图、营地一站式办理、智能高战配兵、每日最远商队。mod 改动：关闭自动更新、smart 模式溢出钻自动变现（每单>=1500 颗）、切图刷钻提速。",
+  "description": "烈日王城 (Suncrown) 本地自动化辅助 mod v0.0.1：产钻刷钻、自动/手动卖钻（每单>=1500 颗、留底 10 颗）、关自动抽卡与自动升级、浏览器内点更新（nuiqyng/suncrown-helper-mod）。",
   "host_permissions": [
-    "https://suncrown.tapegame.org/*"
+    "https://suncrown.tapegame.org/*",
+    "https://raw.githubusercontent.com/nuiqyng/suncrown-helper-mod/*",
+    "https://cdn.jsdelivr.net/gh/nuiqyng/suncrown-helper-mod*",
+    "https://fastly.jsdelivr.net/gh/nuiqyng/suncrown-helper-mod*"
   ],
   "icons": {
     "128": "icons/icon128.png",
@@ -48,5 +41,5 @@
     "scripting",
     "alarms"
   ],
-  "version": "7.3.5"
+  "version": "0.0.1"
 }

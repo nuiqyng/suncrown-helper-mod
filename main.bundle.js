@@ -1,5 +1,5 @@
 'use strict';
-globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
+globalThis.__SC_EXT_VERSION__ = "0.0.1"; // mod v0.0.1：版本重置，浏览器内点更新从 nuiqyng/suncrown-helper-mod 拉取
 // === formulas.js ===
 /**
  * Suncrown (烈日王城) 精确游戏数值公式与常量表
@@ -3030,8 +3030,10 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
     gemBound = 0,
     protectTradableGems = false,
     allowDismissExcessWorkers = false,
-    bossMode = 'quest'
+    bossMode = 'quest',
+    autoUpgrade = false // mod v0.0.1：自动升级总开关，默认关
   } = {}) {
+    const upgAllowed = autoUpgrade === true;
     const reasons = [];
     let urgentReturn = false;
     // 赚钱保护模式：
@@ -3074,16 +3076,17 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
     //  - 所有模式（含 🚀 升级与 💰 打金起号）手握远程武器时，若下一把是近战，仅在等级达标且资源够一口气连锻直达下一把远程时才放行，绝不退化卡死在近战！
     const lockShelterForGoldFarm = Boolean(presetMode === 'goldfarm' && shelterLv >= F.MARKET_CFG.MIN_SELL_HOME_LV);
     const allowWeaponForge =
+      upgAllowed &&
       campCfg.upgradeWeapon !== false &&
       canForgeWeaponSafely({ weaponIdx, shelterLv, inv: spendInv, presetMode });
     let upg = planCampUpgrades(
       { inv: spendInv, shelterLv, barracksLv, weaponIdx, storeLv, mineLv },
       {
-        shelter: !lockShelterForGoldFarm && campCfg.upgradeShelter !== false,
-        barracks: !needEscapeMeleeToRepeater && campCfg.upgradeBarracks !== false,
+        shelter: upgAllowed && !lockShelterForGoldFarm && campCfg.upgradeShelter !== false,
+        barracks: upgAllowed && !needEscapeMeleeToRepeater && campCfg.upgradeBarracks !== false,
         weapon: allowWeaponForge,
-        store: !(lockShelterForGoldFarm && storeLv >= 5) && campCfg.upgradeStore !== false,
-        mine: !(lockShelterForGoldFarm && mineLv >= 5) && campCfg.upgradeMine !== false
+        store: upgAllowed && !(lockShelterForGoldFarm && storeLv >= 5) && campCfg.upgradeStore !== false,
+        mine: upgAllowed && !(lockShelterForGoldFarm && mineLv >= 5) && campCfg.upgradeMine !== false
       },
       { activeQuestGoal }
     );
@@ -3094,6 +3097,7 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
       shelterLv < F.MARKET_CFG.MIN_SELL_HOME_LV
     );
     if (
+      upgAllowed &&
       isGoldfarmPrep &&
       !lockShelterForGoldFarm &&
       campCfg.upgradeShelter !== false &&
@@ -3163,11 +3167,11 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
       const candsForReserve = buildUpgradeCandidates(
         { inv: spendInv, shelterLv, barracksLv, weaponIdx, storeLv, mineLv },
         {
-          shelter: !lockShelterForGoldFarm && campCfg.upgradeShelter !== false,
-          barracks: campCfg.upgradeBarracks !== false,
-          weapon: campCfg.upgradeWeapon !== false,
-          store: campCfg.upgradeStore !== false,
-          mine: campCfg.upgradeMine !== false
+          shelter: upgAllowed && !lockShelterForGoldFarm && campCfg.upgradeShelter !== false,
+          barracks: upgAllowed && campCfg.upgradeBarracks !== false,
+          weapon: upgAllowed && campCfg.upgradeWeapon !== false,
+          store: upgAllowed && campCfg.upgradeStore !== false,
+          mine: upgAllowed && campCfg.upgradeMine !== false
         },
         { activeQuestGoal }
       );
@@ -4210,7 +4214,7 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
     }
 
     const gems = computeTradableGems(invGem, gemBound);
-    const reserveGems = Math.max(0, Math.floor(Number(marketCfg.reserveGems) || 0));
+    const reserveGems = 10; // mod v0.0.1：可交易钻留底固定 10 颗（绑定钻不计、不卖）
     // mod 硬性要求：每单挂卖数量固定在 1500~2000 颗，溢出累计满 1500 才挂，绝不出现小单
     const batchQty = Math.max(1500, Math.min(2000, Math.floor(Number(marketCfg.batchQty) || 1500)));
     const availableForSale = Math.max(0, gems.tradable - reserveGems);
@@ -4435,7 +4439,7 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
       undercutPct: 0, // 默认 0% 平价排队，彻底杜绝多号/朋友间互相砸盘卷地板！
       floorUnitPrice,
       fixedUnitPrice,
-      reserveGems: 80,
+      reserveGems: 10, // mod v0.0.1：留底固定 10 颗
       batchQty,
       maxListings: 10,
       relicPolicy: 'overflow5',
@@ -4807,17 +4811,9 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
    *  - 确保冲级号在自动卖掉溢余可交易钻的同时，绝不耽误 1 秒升级或锻造！
    */
   function computeSmartGemReserve({ shelterLv = 0, weaponIdx = 0, barracksLv = 0 } = {}) {
-    const lv = Math.max(0, Math.floor(Number(shelterLv) || 0));
-    const wIdx = Math.max(0, Math.floor(Number(weaponIdx) || 0));
-    const bLv = Math.max(0, Math.floor(Number(barracksLv) || 0));
-    const sh1 = lv < F.MAX_SHELTER_LV ? Number(F.shelterUpgradeCost(lv + 1)?.gem) || 0 : 0;
-    const sh2 = lv + 1 < F.MAX_SHELTER_LV ? Number(F.shelterUpgradeCost(lv + 2)?.gem) || 0 : 0;
-    const w1 = wIdx < F.MAX_WEAPON_IDX ? Number(F.weaponCost(wIdx)?.gem) || 0 : 0;
-    const w2 = wIdx + 1 < F.MAX_WEAPON_IDX ? Number(F.weaponCost(wIdx + 1)?.gem) || 0 : 0;
-    const b1 = Number(F.barracksCost(bLv + 1)?.gem) || 0;
-    const hireBuf = 50;
-    const raw = (sh1 + sh2 + w1 + w2 + b1 + hireBuf) * 1.08;
-    return Math.max(400, Math.ceil(raw / 50) * 50);
+    // mod v0.0.1：自动升级已默认关闭，可交易钻留底固定 10 颗，其余全部可卖（绑定钻单独计算、永不挂单）
+    void shelterLv; void weaponIdx; void barracksLv;
+    return 10;
   }
 
   /**
@@ -4856,7 +4852,7 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
       autoSellGem: keepBool(currentCfg?.autoSellGem, true),
       autoSellRelic: keepBool(currentCfg?.autoSellRelic, !isSmart),
       autoSellCard: keepBool(currentCfg?.autoSellCard, !isSmart),
-      autoGacha20: keepBool(currentCfg?.autoGacha20, !isSmart),
+      autoGacha20: false, // mod v0.0.1：自动抽卡关闭，动态校准不得打开
       autoReprice: keepBool(currentCfg?.autoReprice, true),
       protectTradableGems: keepBool(currentCfg?.protectTradableGems, !isSmart),
       token: chosenToken,
@@ -4865,7 +4861,7 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
       repriceMinAgeMin: 8, // mod：被压价后更快撤单重挂（原 15 分钟）
       floorUnitPrice,
       fixedUnitPrice,
-      reserveGems: isSmart ? computeSmartGemReserve({ shelterLv, weaponIdx, barracksLv }) : 0,
+      reserveGems: 10, // mod v0.0.1：双模式留底固定 10 颗
       batchQty: base.batchQty,
       maxListings: isSmart ? 3 : 10, // mod：smart 同时挂 3 单（原 1 单）消化溢出钻囤积
       relicPolicy: 'overflow5',
@@ -5013,9 +5009,10 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
   'use strict';
 
   const DEFAULT_CONFIG = {
-    version: 43, // mod：升版触发一次预设重应用（smart 自动变现/刷钻开关生效）
+    version: 44, // mod v0.0.1：升版触发一次预设重应用（关抽卡/关自动升级/留底10颗生效）
     enabled: false,
     presetMode: 'goldfarm', // 双模式精简架构：'smart' (🚀 升级) | 'goldfarm' (💰 打金，含 Lv.0-17 护钻起号 -> Lv.18+ 自动变现)
+    autoUpgrade: false, // mod v0.0.1：自动升级总开关（老家/建筑/武器/兵营），默认关；关时营地只派矿工/招兵/上精英等非升级事务
     // 采集设置
     gather: {
       chest: true,
@@ -5108,7 +5105,7 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
       undercutPct: 0, // 跟全服真实深度价压低百分比 (默认 0% 平价排队，杜绝多号/朋友间互相砸盘卷地板)
       floorUnitPrice: 0.0007, // 每颗钻保底单价（铁律，绝不低于此价；实测市价约 0.0009 BEM）
       fixedUnitPrice: 0.0009, // 固定单价模式或全服无参考价时的单价
-      reserveGems: 80, // 留底可交易钻石（不卖）
+      reserveGems: 10, // mod v0.0.1：留底可交易钻石固定 10 颗（不卖）
       batchQty: 1500, // mod 硬性要求：每单挂卖 1500~2000 颗，溢出累计满 1500 才挂
       maxListings: 10, // 最多同时在售挂单数（服务端硬上限 30）
       relicPolicy: 'overflow5', // 'overflow5' | 'non_core' | 'all_spare'
@@ -5202,6 +5199,7 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
     cfg.chapterSwitch.forceNightGatherWithoutTowers = false;
     cfg.wall.autoRepair = true;
     cfg.wall.usePctThreshold = true;
+    cfg.autoUpgrade = false; // mod v0.0.1：预设不得打开自动升级
     cfg.camp.autoSendMiners = true;
     cfg.camp.autoNftCollect = true;
     cfg.camp.autoDeployElites = true;
@@ -5233,7 +5231,7 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
         cfg.market.priceMode = 'follow_market';
         cfg.market.undercutPct = 0;
         cfg.market.repriceMinAgeMin = 8;
-        cfg.market.reserveGems = 600;
+        cfg.market.reserveGems = 10; // mod v0.0.1：留底 10 颗
         cfg.market.maxListings = 3; // mod：原 1 单 -> 3 单
         cfg.market.batchQty = Math.max(1500, Math.min(2000, Number(cfg.market.batchQty) || 1500));
         cfg.market.cooldownMs = 60000;
@@ -5253,7 +5251,7 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
         cfg.market.dynamicAuto = true;
         cfg.market.token = 'USDT';
         cfg.market.undercutPct = 0;
-        cfg.market.reserveGems = 0;
+        cfg.market.reserveGems = 10; // mod v0.0.1：留底 10 颗
         cfg.market.repriceMinAgeMin = 8;
         cfg.market.batchQty = Math.max(1500, Math.min(2000, Number(cfg.market.batchQty) || 1500));
         cfg.market.cooldownMs = 60000;
@@ -5261,7 +5259,7 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
         cfg.market.autoSellGem = true;
         cfg.market.autoSellRelic = true;
         cfg.market.autoSellCard = true;
-        cfg.market.autoGacha20 = true;
+        cfg.market.autoGacha20 = false; // mod v0.0.1：自动抽卡关闭，预设/毕业不得打开
         cfg.market.autoReprice = true;
       }
     }
@@ -6189,8 +6187,14 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
       } else if (msg.type === 'UPDATE_INFO' && msg.info) {
         runtime.updateInfo = msg.info;
         if (msg.info.manual) {
-          if (!msg.info.ok) addLog(`检查更新失败：${msg.info.error || '网络异常'}`);
-          else if (msg.info.hasUpdate) addLog(`🆕 发现新版本 v${msg.info.remoteVersion}（双击一键更新或点顶部下载）`);
+          if (!msg.info.ok) addLog(`更新失败：${msg.info.error || '网络异常'}`);
+          else if (msg.info.updated) {
+            addLog(`✅ 已更新到 v${msg.info.remoteVersion}，刷新页面生效…`);
+            if (!runtime.__scUpdateReloading) {
+              runtime.__scUpdateReloading = true;
+              setTimeout(() => { try { window.location.reload(); } catch {} }, 800);
+            }
+          } else if (msg.info.hasUpdate) addLog(`🆕 发现新版本 v${msg.info.remoteVersion}，点顶部横幅更新`);
           else addLog(`当前已是最新版本 v${EXT_VERSION}`);
         }
         renderUpdateBanner();
@@ -7378,17 +7382,10 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
       const effectiveMarketCfg = isSmartSurplus
         ? {
             ...mCfg,
-            reserveGems: Math.max(
-              Number(mCfg.reserveGems) || 0,
-              P.computeSmartGemReserve({
-                shelterLv: g.shelter?.lv || 0,
-                weaponIdx: g.hero?.w || 0,
-                barracksLv: g.barracks || 0
-              })
-            ),
+            reserveGems: 10, // mod v0.0.1：留底固定 10 颗
             maxListings: Math.max(1, Math.min(Number(mCfg.maxListings) || 3, 3)) // mod：smart 同时最多 3 单（原硬钳 1 单）
           }
-        : mCfg;
+        : { ...mCfg, reserveGems: 10 };
       if (snap.listings.length >= 30) {
         // mod：服务端总挂单上限 30，圣物/卡单占满时钻单挂不出去，提示清理
         if (manual) addLog('总挂单已达 30 单上限，请先撤掉部分圣物/卡挂单再卖钻');
@@ -7425,6 +7422,63 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
       const res = await executeMarketListing(
         { kind: 'gem', token: plan.token, price: plan.rawPrice, qty: plan.qty },
         `${plan.qty} 可交易钻 -> ${plan.displayPrice} ${plan.token} (单价 ${P.formatUnitPrice(plan.unitPrice)} · 税后实得 ${plan.netDec.toFixed(2)})`
+      );
+      if (res.ok) {
+        await refreshMarketSnapshot(true);
+        renderShell();
+      }
+      return res.ok;
+    }
+
+    // mod v0.0.1：手动挂钻——数量用户自填，单价适配最新 USDT 地板价（全服最低单价），
+    // 不受自动卖钻开关/留底/每单数量限制；绑定钻永不计入可卖量。
+    async function triggerManualGemListing(g, qtyInput) {
+      const qty = Math.floor(Number(qtyInput));
+      if (!Number.isFinite(qty) || qty < 1) {
+        addLog(`手动挂钻失败：数量必须是 >=1 的整数（收到 ${qtyInput}）`);
+        return false;
+      }
+      if ((g.shelter?.lv || 0) < F.MARKET_CFG.MIN_SELL_HOME_LV) {
+        addLog(`手动挂钻失败：老家需达到 Lv.${F.MARKET_CFG.MIN_SELL_HOME_LV} 才能挂卖单（当前 Lv.${g.shelter?.lv || 0}）`);
+        return false;
+      }
+      const gems = P.computeTradableGems(g.inv?.gem || 0, g.gemBound || 0);
+      if (qty > gems.tradable) {
+        addLog(`手动挂钻失败：可交易钻只有 ${gems.tradable} 颗（绑定 ${gems.bound} 颗不能卖），不够挂 ${qty} 颗`);
+        return false;
+      }
+      const snap = await refreshMarketSnapshot(true);
+      if (!snap || snap.marketOn === false) {
+        addLog('手动挂钻失败：当前交易市场未开放或网络读取失败');
+        return false;
+      }
+      if (snap.listings.length >= 30) {
+        addLog('手动挂钻失败：总挂单已达 30 单上限，请先撤掉部分挂单');
+        return false;
+      }
+      // 拉最新 USDT 钻盘口取地板价（快照币种可能不是 USDT，故单独拉）
+      let unit = snap.token === 'USDT' ? snap.orderBook?.gemLowestUnit : null;
+      const net = refs.net || refs.market?.net;
+      if (net && typeof net.api === 'function') {
+        try {
+          const gemRes = await net.api('/market?kind=gem&token=USDT&sort=price&page=0');
+          const ob = P.analyzeMarketOrderBook({ gemList: gemRes?.list || [], token: 'USDT', bemUsd: Number(gemRes?.bemUsd) || 0 });
+          if (ob.gemLowestUnit > 0) unit = ob.gemLowestUnit;
+        } catch {}
+      }
+      if (!unit || !(unit > 0)) {
+        addLog('手动挂钻失败：全服暂无 USDT 钻参考单，无法适配最新价');
+        return false;
+      }
+      // USDT 价格单位=美分；服务端单笔下限 0.10 USDT（10 美分），低于下限时抬到下限
+      const totalCents = Math.max(10, Math.round(qty * unit * 100));
+      if (totalCents > F.MARKET_CFG.BOUNDS.USDT.max) {
+        addLog(`手动挂钻失败：总价 ${(totalCents / 100).toFixed(2)} USDT 超过市场单笔上限`);
+        return false;
+      }
+      const res = await executeMarketListing(
+        { kind: 'gem', token: 'USDT', price: totalCents, qty },
+        `手动挂钻 ${qty} 颗 -> ${(totalCents / 100).toFixed(2)} USDT (单价 ${P.formatUnitPrice(totalCents / 100 / qty)} · 最新地板价 ${P.formatUnitPrice(unit)})`
       );
       if (res.ok) {
         await refreshMarketSnapshot(true);
@@ -8017,7 +8071,7 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
               cfg.market.autoSellGem = true;
               cfg.market.autoSellRelic = true;
               cfg.market.autoSellCard = true;
-              cfg.market.autoGacha20 = true;
+              cfg.market.autoGacha20 = false; // mod v0.0.1：自动抽卡关闭，预设/毕业不得打开
               cfg.market.autoReprice = true;
             }
             addLog(`💰 打金模式已成型 (Lv.${shelterLv}) → 自动开启锁级刷钻 + 全动态 USDT 市场变现`);
@@ -8448,7 +8502,8 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
         gemBound: g.gemBound || 0,
         protectTradableGems: Boolean(cfg.market?.protectTradableGems),
         allowDismissExcessWorkers: cfg.presetMode === 'smart',
-        bossMode: cfg.world?.bossMode || 'quest'
+        bossMode: cfg.world?.bossMode || 'quest',
+        autoUpgrade: cfg.autoUpgrade === true // mod v0.0.1
       });
 
       if (g.inCamp) {
@@ -8845,11 +8900,11 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
           mineLv: g.mine
         },
         {
-          shelter: cfg.camp.upgradeShelter,
-          barracks: cfg.camp.upgradeBarracks,
-          weapon: cfg.camp.upgradeWeapon,
-          store: cfg.camp.upgradeStore,
-          mine: cfg.camp.upgradeMine
+          shelter: cfg.autoUpgrade === true && cfg.camp.upgradeShelter,
+          barracks: cfg.autoUpgrade === true && cfg.camp.upgradeBarracks,
+          weapon: cfg.autoUpgrade === true && cfg.camp.upgradeWeapon,
+          store: cfg.autoUpgrade === true && cfg.camp.upgradeStore,
+          mine: cfg.autoUpgrade === true && cfg.camp.upgradeMine
         },
         { activeQuestGoal }
       );
@@ -9469,16 +9524,17 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
         bar.innerHTML = '';
         return;
       }
-      const notesEsc = String(u.notes || '双击文件夹里的「一键更新」后点扩展刷新即可生效').replace(/"/g, '&quot;');
+      const notesEsc = String(u.notes || '点击后自动下载新版并刷新页面生效').replace(/"/g, '&quot;');
       bar.className = 'upd-bar show';
       bar.innerHTML = `
-        <span class="upd-txt" id="sc-upd-go" title="${notesEsc}">🆕 发现新版 v${String(u.remoteVersion).replace(/</g, '&lt;')} · 点此下载 / 双击一键更新</span>
+        <span class="upd-txt" id="sc-upd-go" title="${notesEsc}">🆕 发现新版 v${String(u.remoteVersion).replace(/</g, '&lt;')} · 点此更新</span>
         <button class="b sec icon" id="sc-upd-x" title="暂不提示">×</button>
       `;
       bar.querySelector('#sc-upd-go').onclick = (e) => {
         e.currentTarget.blur();
+        addLog('正在下载新版并更新…');
         try {
-          window.postMessage({ source: BRIDGE_RES, type: 'OPEN_URL', url: u.releasePage || u.downloadUrl }, window.location.origin);
+          window.postMessage({ source: BRIDGE_RES, type: 'CHECK_UPDATE', manual: true }, window.location.origin);
         } catch {}
       };
       bar.querySelector('#sc-upd-x').onclick = (e) => {
@@ -9497,6 +9553,7 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
         return `
           <div class="grid">
             <label class="chk"><span>自动清据点</span><input type="checkbox" data-p="gather.autoClearPosts" ${c.gather.autoClearPosts ? 'checked' : ''}></label>
+            <label class="chk"><span>自动升级</span><input type="checkbox" data-p="autoUpgrade" ${c.autoUpgrade === true ? 'checked' : ''}></label>
             <label class="chk"><span>双图无缝切</span><input type="checkbox" data-p="chapterSwitch.seamlessMode" ${c.chapterSwitch.seamlessMode ? 'checked' : ''}></label>
             <label class="chk"><span>自动修墙</span><input type="checkbox" data-p="wall.autoRepair" ${c.wall.autoRepair ? 'checked' : ''}></label>
             <label class="chk"><span>每日跑商队</span><input type="checkbox" data-p="caravan.enabled" ${c.caravan.enabled ? 'checked' : ''}></label>
@@ -9602,7 +9659,8 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
           <div class="mk-btns">
             <button class="b sec" id="sc-mk-refresh">🔄 刷新</button>
             <button class="b active" id="sc-mk-autofill" title="按当前全服最低市价自动填入保底价与每单钻数">✨ 市价</button>
-            <button class="b" id="sc-mk-sell-gem">💎 挂钻</button>
+            <input type="number" id="sc-mk-manual-qty" value="2000" min="1" step="1" title="手动挂钻数量（颗）" style="width:78px;">
+            <button class="b" id="sc-mk-manual-gem" title="按最新 USDT 地板价手动挂钻，数量自填">💎 手动挂钻</button>
             <button class="b sec" id="sc-mk-sell-relic">🏺 圣物</button>
           </div>
           <div class="grid">
@@ -9737,7 +9795,7 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
 
       body.querySelector('#sc-check-upd').onclick = (e) => {
         e.currentTarget.blur();
-        addLog('正在在线检查最新版本…');
+        addLog('正在检查更新（有新版将自动下载并刷新生效）…');
         try {
           window.postMessage({ source: BRIDGE_RES, type: 'CHECK_UPDATE', manual: true }, window.location.origin);
         } catch {}
@@ -9795,11 +9853,12 @@ globalThis.__SC_EXT_VERSION__ = "7.3.4-mod";
           });
         };
       }
-      const mkGemBtn = body.querySelector('#sc-mk-sell-gem');
-      if (mkGemBtn) {
-        mkGemBtn.onclick = (e) => {
+      const mkManualGemBtn = body.querySelector('#sc-mk-manual-gem');
+      if (mkManualGemBtn) {
+        mkManualGemBtn.onclick = (e) => {
           e.currentTarget.blur();
-          if (refs.game) triggerGemListing(refs.game, true);
+          const qtyEl = body.querySelector('#sc-mk-manual-qty');
+          if (refs.game) triggerManualGemListing(refs.game, qtyEl ? qtyEl.value : '');
         };
       }
       const mkRelicBtn = body.querySelector('#sc-mk-sell-relic');

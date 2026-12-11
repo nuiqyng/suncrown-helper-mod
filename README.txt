@@ -1,17 +1,20 @@
-烈日王城智能助手 (Suncrown Helper) v7.3.4
+烈日王城智能助手 mod 版 (Suncrown Helper Mod) v0.0.1
 
 【首次安装方法】
-1. 解压得到 suncrown-helper 文件夹（放到固定位置不要删）
+1. 解压得到扩展文件夹（放到固定位置不要删）
 2. 打开 Chrome 地址栏输入 chrome://extensions/ 回车
 3. 打开右上角「开发者模式」
-4. 点击左上角「加载未打包的扩展程序」，选择 suncrown-helper 文件夹
-5. 打开游戏 https://suncrown.tapegame.org/，右侧出现暗金面板（显示 v7.3.4），按 F8 或 Alt+P 启动
+4. 点击左上角「加载未打包的扩展程序」，选择扩展文件夹
+5. 打开游戏 https://suncrown.tapegame.org/，右侧出现面板（显示 v0.0.1），按 F8 或 Alt+P 启动
 
-【在线一键更新（朋友无需再找人传压缩包！）】
-- 扩展会自动在线检查新版本，有新版时面板顶部亮出「🆕 发现新版」提示条
-- Mac 用户：双击文件夹里的「一键更新.command」（首次若提示权限，右键 -> 打开）
-- Windows 用户：双击文件夹里的「一键更新.bat」
-- 更新完成后，去 chrome://extensions/ 点一下扩展卡片的刷新图标，
-  已打开的游戏页无需刷新、不掉线、不丢战局，1 秒内自动免刷新热切换至新版！
+【浏览器内更新】
+- 点面板右上角 🔄 按钮（或顶部「发现新版」横幅的「点此更新」）
+- 插件自动从 https://github.com/nuiqyng/suncrown-helper-mod 下载新版代码并刷新页面生效
+- 无需再下载压缩包覆盖；只有改 manifest 等外壳文件时才需要手动重装
 
-发布主页：https://github.com/vectorisvector/suncrown-helper/releases/latest
+【v0.0.1 默认行为】
+- 自动抽卡关闭、自动升级关闭（老家/建筑/武器/兵营不自动升，设置里可手动开）
+- 可交易钻留底固定 10 颗，其余自动卖（每单 1500~2000 颗）；绑定钻不卖
+- 市场页可手动挂钻：自填数量，单价自动适配最新 USDT 地板价
+
+原作者：vectorisvector，本仓库为个人修改版。

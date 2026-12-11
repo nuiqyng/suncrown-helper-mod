@@ -52,9 +52,11 @@
         chrome.storage.local.set({ [STORAGE_KEY]: msg.config });
       } catch {}
     } else if (msg.type === 'CHECK_UPDATE') {
+      // mod v0.0.1：background 完成检查/下载后把结果回传面板（manual 时不走广播，避免重复）
       try {
-        chrome.runtime.sendMessage({ type: 'SC_CHECK_UPDATE', manual: Boolean(msg.manual) }, () => {
-          void chrome.runtime.lastError;
+        chrome.runtime.sendMessage({ type: 'SC_CHECK_UPDATE', manual: Boolean(msg.manual) }, (info) => {
+          if (chrome.runtime.lastError) return;
+          if (info) sendToMain({ type: 'UPDATE_INFO', info });
         });
       } catch {}
     } else if (msg.type === 'OPEN_URL' && typeof msg.url === 'string') {
