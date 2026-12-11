@@ -1,5 +1,5 @@
 'use strict';
-globalThis.__SC_EXT_VERSION__ = "0.0.1"; // mod v0.0.1：版本重置，浏览器内点更新从 nuiqyng/suncrown-helper-mod 拉取
+globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定钻模式，浏览器内点更新从 nuiqyng/suncrown-helper-mod 拉取
 // === formulas.js ===
 /**
  * Suncrown (烈日王城) 精确游戏数值公式与常量表
@@ -3031,9 +3031,14 @@ globalThis.__SC_EXT_VERSION__ = "0.0.1"; // mod v0.0.1：版本重置，浏览�
     protectTradableGems = false,
     allowDismissExcessWorkers = false,
     bossMode = 'quest',
-    autoUpgrade = false // mod v0.0.1：自动升级总开关，默认关
+    autoUpgrade = false, // mod v0.0.1：全量自动升级开关（可动用可交易钻），默认关
+    autoUpgradeBoundOnly = false // mod v0.0.2：仅绑定钻自动升级（配置默认开，调用方显式传入）
   } = {}) {
-    const upgAllowed = autoUpgrade === true;
+    const fullUpgAllowed = autoUpgrade === true;
+    const boundOnlyUpg = !fullUpgAllowed && autoUpgradeBoundOnly === true;
+    const upgAllowed = fullUpgAllowed || boundOnlyUpg;
+    // mod v0.0.2：绑定钻数（封顶为背包总钻）；仅绑定钻模式下升级钻预算 = 绑定钻，服务端先扣绑定钻，故可交易钻零动用
+    const boundGems = computeTradableGems(inv.gem, gemBound).bound;
     const reasons = [];
     let urgentReturn = false;
     // 赚钱保护模式：
@@ -3053,8 +3058,11 @@ globalThis.__SC_EXT_VERSION__ = "0.0.1"; // mod v0.0.1：版本重置，浏览�
     const spendInv = saveAllGemsForProfit
       ? { ...inv, gem: 0 }
       : protectTradableGems
-      ? { ...inv, gem: computeTradableGems(inv.gem, gemBound).bound }
+      ? { ...inv, gem: boundGems }
       : inv;
+    // mod v0.0.2：升级专用库存——仅绑定钻模式把可用钻封顶为绑定钻数，材料仍按真实库存；
+    // planCampUpgrades 的 canAfford 校验保证任何被规划的升级钻耗 <= 绑定钻，不够则跳过该升级
+    const upgradeInv = boundOnlyUpg ? { ...inv, gem: boundGems } : spendInv;
 
     const needMiners = Boolean(campCfg.autoSendMiners !== false && !minersOut && workers > 0 && shelterLv >= 6);
     if (needMiners) {
@@ -3075,18 +3083,29 @@ globalThis.__SC_EXT_VERSION__ = "0.0.1"; // mod v0.0.1：版本重置，浏览�
     //  - 打金阶段 Lv.18+ 硬锁老家与远程神兵，仓库/金矿满 Lv.5 停升；
     //  - 所有模式（含 🚀 升级与 💰 打金起号）手握远程武器时，若下一把是近战，仅在等级达标且资源够一口气连锻直达下一把远程时才放行，绝不退化卡死在近战！
     const lockShelterForGoldFarm = Boolean(presetMode === 'goldfarm' && shelterLv >= F.MARKET_CFG.MIN_SELL_HOME_LV);
+    // mod v0.0.2：仅绑定钻模式下，钻耗超过绑定钻的升级直接禁用（不参与材料预留），
+    // 免得老家一级 400+ 钻付不起时把便宜的兵营/仓库/金矿升级一并饿死；付得起的照常升
+    const upgGemCost = {
+      shelter: Number(F.shelterUpgradeCost(shelterLv + 1)?.gem) || 0,
+      barracks: Number(F.barracksCost(barracksLv + 1)?.gem) || 0,
+      weapon: Number(F.weaponCost(weaponIdx + 1)?.gem) || 0,
+      store: Number(F.storeCost(storeLv + 1)?.gem) || 0,
+      mine: Number(F.mineCost(mineLv + 1)?.gem) || 0
+    };
+    const boundAffordable = (k) => !boundOnlyUpg || upgGemCost[k] <= boundGems;
     const allowWeaponForge =
       upgAllowed &&
+      boundAffordable('weapon') &&
       campCfg.upgradeWeapon !== false &&
-      canForgeWeaponSafely({ weaponIdx, shelterLv, inv: spendInv, presetMode });
+      canForgeWeaponSafely({ weaponIdx, shelterLv, inv: upgradeInv, presetMode });
     let upg = planCampUpgrades(
-      { inv: spendInv, shelterLv, barracksLv, weaponIdx, storeLv, mineLv },
+      { inv: upgradeInv, shelterLv, barracksLv, weaponIdx, storeLv, mineLv },
       {
-        shelter: upgAllowed && !lockShelterForGoldFarm && campCfg.upgradeShelter !== false,
-        barracks: upgAllowed && !needEscapeMeleeToRepeater && campCfg.upgradeBarracks !== false,
+        shelter: upgAllowed && boundAffordable('shelter') && !lockShelterForGoldFarm && campCfg.upgradeShelter !== false,
+        barracks: upgAllowed && boundAffordable('barracks') && !needEscapeMeleeToRepeater && campCfg.upgradeBarracks !== false,
         weapon: allowWeaponForge,
-        store: upgAllowed && !(lockShelterForGoldFarm && storeLv >= 5) && campCfg.upgradeStore !== false,
-        mine: upgAllowed && !(lockShelterForGoldFarm && mineLv >= 5) && campCfg.upgradeMine !== false
+        store: upgAllowed && boundAffordable('store') && !(lockShelterForGoldFarm && storeLv >= 5) && campCfg.upgradeStore !== false,
+        mine: upgAllowed && boundAffordable('mine') && !(lockShelterForGoldFarm && mineLv >= 5) && campCfg.upgradeMine !== false
       },
       { activeQuestGoal }
     );
@@ -3105,7 +3124,8 @@ globalThis.__SC_EXT_VERSION__ = "0.0.1"; // mod v0.0.1：版本重置，浏览�
       (!upg.action || upg.action === 'mine' || upg.action === 'store')
     ) {
       const shCost = F.shelterUpgradeCost(shelterLv + 1);
-      if (shCost && F.canAfford(inv, shCost)) {
+      // mod v0.0.2：仅绑定钻模式下起号特批也不得动用可交易钻，绑定钻不够付钻耗则不特批
+      if (shCost && F.canAfford(inv, shCost) && (!boundOnlyUpg || boundGems >= (Number(shCost.gem) || 0))) {
         upg = { action: 'shelter', cost: shCost, reservedFor: [] };
       }
     }
@@ -3114,6 +3134,32 @@ globalThis.__SC_EXT_VERSION__ = "0.0.1"; // mod v0.0.1：版本重置，浏览�
       reasons.push(nameMap[upg.action] || upg.action);
       if (['shelter', 'barracks', 'weapon'].includes(upg.action)) {
         urgentReturn = true;
+      }
+      if (boundOnlyUpg) upg = { ...upg, boundOnly: true, boundGems };
+    }
+    // mod v0.0.2：仅绑定钻模式因绑定钻不足跳过升级时给出可读原因（供节流日志）；材料也不够时不报，避免误导
+    let boundUpgradeSkip = null;
+    if (boundOnlyUpg && !upg.action) {
+      const skipCands = buildUpgradeCandidates(
+        { inv: upgradeInv, shelterLv, barracksLv, weaponIdx, storeLv, mineLv },
+        {
+          shelter: !lockShelterForGoldFarm && campCfg.upgradeShelter !== false,
+          barracks: !needEscapeMeleeToRepeater && campCfg.upgradeBarracks !== false,
+          weapon: campCfg.upgradeWeapon !== false,
+          store: !(lockShelterForGoldFarm && storeLv >= 5) && campCfg.upgradeStore !== false,
+          mine: !(lockShelterForGoldFarm && mineLv >= 5) && campCfg.upgradeMine !== false
+        },
+        { activeQuestGoal }
+      );
+      for (const c of skipCands) {
+        if (!c.enabled || c.maxed || c.blocked || !c.cost) continue;
+        const gemCost = Number(c.cost.gem) || 0;
+        if (gemCost <= boundGems) continue;
+        const matCost = { ...c.cost, gem: 0 };
+        if (F.canAfford(inv, matCost)) {
+          boundUpgradeSkip = { action: c.key, gemCost, boundGems };
+          break;
+        }
       }
     }
 
@@ -3165,13 +3211,13 @@ globalThis.__SC_EXT_VERSION__ = "0.0.1"; // mod v0.0.1：版本重置，浏览�
     let hireInv = allowWorkerGemOverride ? inv : spendInv;
     if (!wantCaravanArcher && !needEssentialWorkers) {
       const candsForReserve = buildUpgradeCandidates(
-        { inv: spendInv, shelterLv, barracksLv, weaponIdx, storeLv, mineLv },
+        { inv: upgradeInv, shelterLv, barracksLv, weaponIdx, storeLv, mineLv },
         {
-          shelter: upgAllowed && !lockShelterForGoldFarm && campCfg.upgradeShelter !== false,
-          barracks: upgAllowed && campCfg.upgradeBarracks !== false,
-          weapon: upgAllowed && campCfg.upgradeWeapon !== false,
-          store: upgAllowed && campCfg.upgradeStore !== false,
-          mine: upgAllowed && campCfg.upgradeMine !== false
+          shelter: upgAllowed && boundAffordable('shelter') && !lockShelterForGoldFarm && campCfg.upgradeShelter !== false,
+          barracks: upgAllowed && boundAffordable('barracks') && campCfg.upgradeBarracks !== false,
+          weapon: upgAllowed && boundAffordable('weapon') && campCfg.upgradeWeapon !== false,
+          store: upgAllowed && boundAffordable('store') && campCfg.upgradeStore !== false,
+          mine: upgAllowed && boundAffordable('mine') && campCfg.upgradeMine !== false
         },
         { activeQuestGoal }
       );
@@ -3187,7 +3233,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.1"; // mod v0.0.1：版本重置，浏览�
         topTarget.cost?.gold > (Number(spendInv.gold) || 0) &&
         (Number(spendInv.wood) || 0) >= (Number(topTarget.cost.wood) || 0) &&
         (Number(spendInv.stone) || 0) >= (Number(topTarget.cost.stone) || 0) &&
-        (Number(spendInv.gem) || 0) >= (Number(topTarget.cost.gem) || 0) &&
+        (Number(upgradeInv.gem) || 0) >= (Number(topTarget.cost.gem) || 0) &&
         combatCount >= minCombatForShelterSave
       );
       if (reserveGold > 0 && (healthySquad || onlyShortGoldForShelter)) {
@@ -3232,6 +3278,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.1"; // mod v0.0.1：版本重置，浏览�
       needMiners,
       elitePlan,
       upgradePlan: upg,
+      boundUpgradeSkip, // mod v0.0.2：仅绑定钻不足跳过升级的原因（无则 null）
       hirePlan,
       dismissExcessWorker,
       upgradeTroopDismiss,
@@ -5009,10 +5056,11 @@ globalThis.__SC_EXT_VERSION__ = "0.0.1"; // mod v0.0.1：版本重置，浏览�
   'use strict';
 
   const DEFAULT_CONFIG = {
-    version: 44, // mod v0.0.1：升版触发一次预设重应用（关抽卡/关自动升级/留底10颗生效）
+    version: 45, // mod v0.0.2：升版触发一次预设重应用（仅绑定钻自动升级默认开生效）
     enabled: false,
     presetMode: 'goldfarm', // 双模式精简架构：'smart' (🚀 升级) | 'goldfarm' (💰 打金，含 Lv.0-17 护钻起号 -> Lv.18+ 自动变现)
-    autoUpgrade: false, // mod v0.0.1：自动升级总开关（老家/建筑/武器/兵营），默认关；关时营地只派矿工/招兵/上精英等非升级事务
+    autoUpgrade: false, // mod v0.0.1：全量自动升级开关（可动用可交易钻），默认关
+    autoUpgradeBoundOnly: true, // mod v0.0.2：仅绑定钻自动升级默认开——绑定钻够付钻耗才升老家/建筑/武器/兵营，可交易钻不动
     // 采集设置
     gather: {
       chest: true,
@@ -5199,7 +5247,8 @@ globalThis.__SC_EXT_VERSION__ = "0.0.1"; // mod v0.0.1：版本重置，浏览�
     cfg.chapterSwitch.forceNightGatherWithoutTowers = false;
     cfg.wall.autoRepair = true;
     cfg.wall.usePctThreshold = true;
-    cfg.autoUpgrade = false; // mod v0.0.1：预设不得打开自动升级
+    cfg.autoUpgrade = false; // mod v0.0.1：预设不得打开全量自动升级
+    cfg.autoUpgradeBoundOnly = true; // mod v0.0.2：预设默认开仅绑定钻自动升级
     cfg.camp.autoSendMiners = true;
     cfg.camp.autoNftCollect = true;
     cfg.camp.autoDeployElites = true;
@@ -8503,7 +8552,8 @@ globalThis.__SC_EXT_VERSION__ = "0.0.1"; // mod v0.0.1：版本重置，浏览�
         protectTradableGems: Boolean(cfg.market?.protectTradableGems),
         allowDismissExcessWorkers: cfg.presetMode === 'smart',
         bossMode: cfg.world?.bossMode || 'quest',
-        autoUpgrade: cfg.autoUpgrade === true // mod v0.0.1
+        autoUpgrade: cfg.autoUpgrade === true, // mod v0.0.1：全量自动升级（可动用可交易钻）
+        autoUpgradeBoundOnly: cfg.autoUpgradeBoundOnly !== false // mod v0.0.2：仅绑定钻自动升级，缺省开
       });
 
       if (g.inCamp) {
@@ -8573,15 +8623,22 @@ globalThis.__SC_EXT_VERSION__ = "0.0.1"; // mod v0.0.1：版本重置，浏览�
         }
 
         const upg = campErrands.upgradePlan;
-        if (upg.action === 'shelter') tryEconCall('build', 1200, () => g.build(), `升级老家 -> Lv.${shelter.lv + 1}`);
-        else if (upg.action === 'barracks') tryEconCall('barracks', 1200, () => g.upgradeBarracks(), `升级兵营 -> Lv.${g.barracks + 1}`);
+        // mod v0.0.2：仅绑定钻模式执行日志标注钻耗/绑定钻余额；绑定钻不足跳过时节流提示（60s 一次）
+        const boundTag = upg.boundOnly ? `（仅绑定钻 ${Number(upg.cost?.gem) || 0}/${upg.boundGems}）` : '';
+        if (upg.action === 'shelter') tryEconCall('build', 1200, () => g.build(), `升级老家 -> Lv.${shelter.lv + 1}${boundTag}`);
+        else if (upg.action === 'barracks') tryEconCall('barracks', 1200, () => g.upgradeBarracks(), `升级兵营 -> Lv.${g.barracks + 1}${boundTag}`);
         else if (upg.action === 'weapon') {
-          if (tryEconCall('forge', 1200, () => g.forge(), `锻造升级武器 -> #${(g.hero?.w || 0) + 1}`)) {
+          if (tryEconCall('forge', 1200, () => g.forge(), `锻造升级武器 -> #${(g.hero?.w || 0) + 1}${boundTag}`)) {
             runtime.campErrandWaitSince = now;
           }
         }
-        else if (upg.action === 'store') tryEconCall('store', 1200, () => g.upgradeStore(), `升级仓库 -> Lv.${g.store + 1}`);
-        else if (upg.action === 'mine') tryEconCall('mine', 1200, () => g.upgradeMine(), `升级金矿场 -> Lv.${g.mine + 1}`);
+        else if (upg.action === 'store') tryEconCall('store', 1200, () => g.upgradeStore(), `升级仓库 -> Lv.${g.store + 1}${boundTag}`);
+        else if (upg.action === 'mine') tryEconCall('mine', 1200, () => g.upgradeMine(), `升级金矿场 -> Lv.${g.mine + 1}${boundTag}`);
+        else if (campErrands.boundUpgradeSkip && now - (runtime.lastBoundUpgradeSkipLogAt || 0) > 60000) {
+          runtime.lastBoundUpgradeSkipLogAt = now;
+          const skipName = { shelter: '升老家', barracks: '升兵营', weapon: '锻造武器', store: '升仓库', mine: '升金矿' }[campErrands.boundUpgradeSkip.action] || campErrands.boundUpgradeSkip.action;
+          addLog(`仅绑定钻升级跳过${skipName}：需 ${campErrands.boundUpgradeSkip.gemCost} 绑定钻，现有 ${campErrands.boundUpgradeSkip.boundGems}（可交易钻不动）`);
+        }
 
         // 分阶段智能招兵（优先补齐全部空位拉高战力；仅在真正发起下一次招兵仍见上次招兵未涨人口时，判定外派占编并退避 35s）
         if (campErrands.hirePlan) {
@@ -8890,9 +8947,14 @@ globalThis.__SC_EXT_VERSION__ = "0.0.1"; // mod v0.0.1：版本重置，浏览�
         return;
       }
 
+      // mod v0.0.2：仅绑定钻模式同样需要材料缺口权重（攒木石金等绑定钻够付时升级），但钻预算封顶绑定钻且不为升级追钻矿
+      const boundOnlyWeights = cfg.autoUpgrade !== true && cfg.autoUpgradeBoundOnly !== false;
+      const upgWeightsOn = cfg.autoUpgrade === true || boundOnlyWeights;
       const needWeights = P.computeUpgradeNeedWeights(
         {
-          inv: g.inv,
+          inv: boundOnlyWeights
+            ? { ...g.inv, gem: P.computeTradableGems(g.inv?.gem || 0, g.gemBound || 0).bound }
+            : g.inv,
           shelterLv: shelter.lv,
           barracksLv: g.barracks,
           weaponIdx: g.hero?.w || 0,
@@ -8900,14 +8962,15 @@ globalThis.__SC_EXT_VERSION__ = "0.0.1"; // mod v0.0.1：版本重置，浏览�
           mineLv: g.mine
         },
         {
-          shelter: cfg.autoUpgrade === true && cfg.camp.upgradeShelter,
-          barracks: cfg.autoUpgrade === true && cfg.camp.upgradeBarracks,
-          weapon: cfg.autoUpgrade === true && cfg.camp.upgradeWeapon,
-          store: cfg.autoUpgrade === true && cfg.camp.upgradeStore,
-          mine: cfg.autoUpgrade === true && cfg.camp.upgradeMine
+          shelter: upgWeightsOn && cfg.camp.upgradeShelter,
+          barracks: upgWeightsOn && cfg.camp.upgradeBarracks,
+          weapon: upgWeightsOn && cfg.camp.upgradeWeapon,
+          store: upgWeightsOn && cfg.camp.upgradeStore,
+          mine: upgWeightsOn && cfg.camp.upgradeMine
         },
         { activeQuestGoal }
       );
+      if (boundOnlyWeights) needWeights.gem = 0; // 绑定钻靠任务/签到攒，采可交易钻补不上，不为升级追钻矿
 
       const nightBreached = (g.enemies || []).some((e) => e && Math.hypot(e.x, e.z) < F.CAMP_R);
       const nightSafeForSweep =
@@ -9553,7 +9616,8 @@ globalThis.__SC_EXT_VERSION__ = "0.0.1"; // mod v0.0.1：版本重置，浏览�
         return `
           <div class="grid">
             <label class="chk"><span>自动清据点</span><input type="checkbox" data-p="gather.autoClearPosts" ${c.gather.autoClearPosts ? 'checked' : ''}></label>
-            <label class="chk"><span>自动升级</span><input type="checkbox" data-p="autoUpgrade" ${c.autoUpgrade === true ? 'checked' : ''}></label>
+            <label class="chk"><span>自动升级（仅绑定钻）</span><input type="checkbox" data-p="autoUpgradeBoundOnly" ${c.autoUpgradeBoundOnly !== false ? 'checked' : ''}></label>
+            <label class="chk"><span>自动升级（全量）</span><input type="checkbox" data-p="autoUpgrade" ${c.autoUpgrade === true ? 'checked' : ''}></label>
             <label class="chk"><span>双图无缝切</span><input type="checkbox" data-p="chapterSwitch.seamlessMode" ${c.chapterSwitch.seamlessMode ? 'checked' : ''}></label>
             <label class="chk"><span>自动修墙</span><input type="checkbox" data-p="wall.autoRepair" ${c.wall.autoRepair ? 'checked' : ''}></label>
             <label class="chk"><span>每日跑商队</span><input type="checkbox" data-p="caravan.enabled" ${c.caravan.enabled ? 'checked' : ''}></label>
