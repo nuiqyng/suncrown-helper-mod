@@ -1,5 +1,5 @@
 'use strict';
-globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实时地板定价+过期圣物单清理，浏览器内点更新从 nuiqyng/suncrown-helper-mod 拉取
+globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sellToken（USDT 默认/BEM，面板市场页切换），浏览器内点更新从 nuiqyng/suncrown-helper-mod 拉取
 // === formulas.js ===
 /**
  * Suncrown (烈日王城) 精确游戏数值公式与常量表
@@ -4244,6 +4244,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
 
   // mod v0.0.3：实时地板定价。单价 = max(硬性 sanity 下限, min(深度参考价, 地板价×1.02))。
   // 旧版固定保底 0.0004 在地板跌到 0.00025 后高出市价 60%，自动单长期卖不掉——保底价配置不再钳制跟价。
+  // mod v0.0.4：sanity 硬下限按币种计——USDT $0.00005/颗；BEM 0.00001 BEM/颗（bemUsd=7 时约 $0.00007，高于 $0.00005 等值 0.0000071，防 BEM 地板异常砸穿时贱卖）
   const GEM_SANITY_MIN_UNIT = { USDT: 0.00005, BEM: 0.00001 };
   function computeGemUnitPrice({ floorUnit = 0, depthRefUnit = 0, token = 'USDT' } = {}) {
     const sanity = GEM_SANITY_MIN_UNIT[token] || GEM_SANITY_MIN_UNIT.USDT;
@@ -4311,7 +4312,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
       return { shouldList: false, reason: 'sell_lv', shelterLv: Number(shelterLv) || 0, minLv: M.MIN_SELL_HOME_LV };
     }
 
-    const token = marketCfg.token === 'USDT' ? 'USDT' : 'BEM';
+    const token = marketCfg.sellToken === 'BEM' || marketCfg.sellToken === 'USDT' ? marketCfg.sellToken : marketCfg.token === 'USDT' ? 'USDT' : 'BEM'; // mod v0.0.4：sellToken 优先（用户币种开关），token 为兼容旧配置的镜像字段
     const maxListings = Math.max(1, Math.min(M.MAX_ACTIVE_LISTINGS, Math.floor(Number(marketCfg.maxListings) || 10)));
     if (myListingsCount >= maxListings) {
       return { shouldList: false, reason: 'max_listings', myListingsCount, maxListings };
@@ -4432,7 +4433,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
       return { shouldList: false, reason: 'sell_lv', shelterLv: Number(shelterLv) || 0, minLv: M.MIN_SELL_HOME_LV };
     }
 
-    const token = marketCfg.token === 'USDT' ? 'USDT' : 'BEM';
+    const token = marketCfg.sellToken === 'BEM' || marketCfg.sellToken === 'USDT' ? marketCfg.sellToken : marketCfg.token === 'USDT' ? 'USDT' : 'BEM'; // mod v0.0.4：sellToken 优先（用户币种开关），token 为兼容旧配置的镜像字段
     const maxListings = Math.max(1, Math.min(M.MAX_ACTIVE_LISTINGS, Math.floor(Number(marketCfg.maxListings) || 10)));
     if (myListingsCount >= maxListings) {
       return { shouldList: false, reason: 'max_listings', myListingsCount, maxListings };
@@ -4578,7 +4579,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
       return { shouldReprice: false, reason: 'cooldown' };
     }
     const minAgeMs = Math.max(60000, Number(marketCfg.repriceMinAgeMs) || 900000); // 默认 15 分钟
-    const token = marketCfg.token === 'USDT' ? 'USDT' : 'BEM';
+    const token = marketCfg.sellToken === 'BEM' || marketCfg.sellToken === 'USDT' ? marketCfg.sellToken : marketCfg.token === 'USDT' ? 'USDT' : 'BEM'; // mod v0.0.4：sellToken 优先（用户币种开关），token 为兼容旧配置的镜像字段
     const rawUndercut = marketCfg.undercutPct;
     const undercutPct = Math.max(0, Math.min(20, rawUndercut != null && Number.isFinite(Number(rawUndercut)) ? Number(rawUndercut) : 0));
     const sanityMinUnit = GEM_SANITY_MIN_UNIT[token] || GEM_SANITY_MIN_UNIT.USDT;
@@ -4948,7 +4949,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
     weaponIdx = 0,
     barracksLv = 0
   } = {}) {
-    const chosenToken = currentCfg?.token === 'BEM' ? 'BEM' : 'USDT';
+    const chosenToken = currentCfg?.sellToken === 'BEM' || currentCfg?.sellToken === 'USDT' ? currentCfg.sellToken : currentCfg?.token === 'BEM' ? 'BEM' : 'USDT'; // mod v0.0.4：动态校准尊重 sellToken，绝不擅自切币种
     const chosenBook = orderBook || (chosenToken === 'BEM' ? orderBookBem : orderBookUsdt);
     const rate = Number(bemUsd) > 0 ? Number(bemUsd) : Number(chosenBook?.bemUsd) || 7;
 
@@ -4975,6 +4976,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
       autoReprice: keepBool(currentCfg?.autoReprice, true),
       autoCleanRelicListings: keepBool(currentCfg?.autoCleanRelicListings, true), // mod v0.0.3：过期圣物单自动清理默认开
       protectTradableGems: keepBool(currentCfg?.protectTradableGems, !isSmart),
+      sellToken: chosenToken, // mod v0.0.4：与 token 同步写回，用户开关不被校准冲掉
       token: chosenToken,
       priceMode: 'follow_market',
       undercutPct: 0, // 全员 0% 平价排队防互卷砸盘
@@ -5136,7 +5138,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
   'use strict';
 
   const DEFAULT_CONFIG = {
-    version: 46, // mod v0.0.3：升版触发一次预设重应用（挂单提速/实时地板定价/圣物清理默认生效）
+    version: 47, // mod v0.0.4：升版触发一次预设重应用（挂单币种开关 sellToken 默认 USDT 生效，预设不再强制冲掉用户币种选择）
     enabled: false,
     presetMode: 'goldfarm', // 双模式精简架构：'smart' (🚀 升级) | 'goldfarm' (💰 打金，含 Lv.0-17 护钻起号 -> Lv.18+ 自动变现)
     autoUpgrade: false, // mod v0.0.1：全量自动升级开关（可动用可交易钻），默认关
@@ -5229,7 +5231,8 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
       autoCleanRelicListings: true, // mod v0.0.3：自动撤掉挂满 24h 未成交的圣物垃圾单（每 10 分钟最多撤 5 单）
       repriceMinAgeMin: 15, // 至少挂满多少分钟未成交且被压价才撤单重挂
       protectTradableGems: false,
-      token: 'BEM', // 'BEM' | 'USDT'
+      sellToken: 'USDT', // mod v0.0.4：挂单币种开关（钻/圣物/卡自动挂+手动挂钻+改价），'USDT' 默认 | 'BEM'；面板市场页切换，逐号独立
+      token: 'USDT', // mod v0.0.4：sellToken 的镜像字段（兼容旧逻辑），始终与 sellToken 同步；'USDT' | 'BEM'
       priceMode: 'follow_market', // 'follow_market' | 'fixed'
       undercutPct: 0, // 跟全服真实深度价压低百分比 (默认 0% 平价排队，杜绝多号/朋友间互相砸盘卷地板)
       floorUnitPrice: 0.00025, // mod v0.0.3：仅作参考显示，自动定价改实时贴地板（硬下限 USDT 0.00005/颗）
@@ -5305,6 +5308,14 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
       if (Number(merged.market.undercutPct) === 1) merged.market.undercutPct = 0;
       if (Number(merged.market.repriceMinAgeMin) === 10) merged.market.repriceMinAgeMin = 15;
     }
+    // mod v0.0.4：sellToken 迁移——旧版用户若曾在面板手动切 BEM（token='BEM' 且无 sellToken），保留其选择；其余默认 USDT
+    if (merged.market) {
+      if (saved?.market && saved.market.sellToken === undefined && saved.market.token === 'BEM') {
+        merged.market.sellToken = 'BEM';
+      }
+      if (merged.market.sellToken !== 'BEM') merged.market.sellToken = 'USDT';
+      merged.market.token = merged.market.sellToken;
+    }
     if (saved && (merged.presetMode === 'smart' || merged.presetMode === 'goldfarm') && oldVer < defaults.version) {
       applyPresetToConfig(merged, merged.presetMode);
       merged.version = defaults.version;
@@ -5357,7 +5368,8 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
       cfg.world.autoWorldBoss = true;
       if (cfg.market) {
         cfg.market.dynamicAuto = true;
-        cfg.market.token = 'USDT';
+        cfg.market.sellToken = cfg.market.sellToken === 'BEM' ? 'BEM' : 'USDT'; // mod v0.0.4：预设尊重用户挂单币种，默认 USDT
+        cfg.market.token = cfg.market.sellToken;
         cfg.market.priceMode = 'follow_market';
         cfg.market.undercutPct = 0;
         cfg.market.repriceMinAgeMin = 8;
@@ -5380,7 +5392,8 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
       cfg.world.bossMode = 'off';
       if (cfg.market) {
         cfg.market.dynamicAuto = true;
-        cfg.market.token = 'USDT';
+        cfg.market.sellToken = cfg.market.sellToken === 'BEM' ? 'BEM' : 'USDT'; // mod v0.0.4：预设尊重用户挂单币种，默认 USDT
+        cfg.market.token = cfg.market.sellToken;
         cfg.market.undercutPct = 0;
         cfg.market.reserveGems = 10; // mod v0.0.1：留底 10 颗
         cfg.market.repriceMinAgeMin = 8;
@@ -7400,17 +7413,19 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
       runtime.marketBusy = true;
       runtime.lastMarketPollAt = now;
       try {
-        const token = runtime.config.market?.token === 'BEM' ? 'BEM' : 'USDT';
-        const [gemRes, relicRes, cardRes, mineRes, awayRes] = await Promise.all([
-          net.api(`/market?kind=gem&token=${token}&sort=price&page=0`).catch(() => null),
+        const token = runtime.config.market?.sellToken === 'BEM' ? 'BEM' : 'USDT'; // mod v0.0.4：盘口按 sellToken 拉（BEM 时拉 BEM 盘口算地板/深度）
+        // mod v0.0.4：钻盘口跨页拉 3 页合并（sort=price 是整单总价序，单价地板/深度须跨页按单价算，BEM 盘尤其明显）
+        const [gemPages, relicRes, cardRes, mineRes, awayRes] = await Promise.all([
+          Promise.all([0, 1, 2].map((pg) => net.api(`/market?kind=gem&token=${token}&sort=price&page=${pg}`).catch(() => null))),
           net.api(`/market?kind=relic&token=${token}&sort=price&page=0`).catch(() => null),
           net.api(`/market?kind=card&token=${token}&sort=price&page=0`).catch(() => null),
           net.api('/market/mine?lang=zh').catch(() => null),
           net.api('/world/elites-out').catch(() => null)
         ]);
-        const bemUsd = Number(gemRes?.bemUsd || relicRes?.bemUsd || cardRes?.bemUsd || 0) || 0;
+        const gemListAll = gemPages.flatMap((r) => (Array.isArray(r?.list) ? r.list : []));
+        const bemUsd = Number(gemPages.find((r) => Number(r?.bemUsd) > 0)?.bemUsd || relicRes?.bemUsd || cardRes?.bemUsd || 0) || 0;
         const orderBook = P.analyzeMarketOrderBook({
-          gemList: gemRes?.list || [],
+          gemList: gemListAll,
           relicList: relicRes?.list || [],
           cardList: cardRes?.list || [],
           token,
@@ -7583,8 +7598,9 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
       return res.ok;
     }
 
-    // mod v0.0.1：手动挂钻——数量用户自填，单价适配最新 USDT 地板价（全服最低单价），
+    // mod v0.0.1：手动挂钻——数量用户自填，单价适配最新地板价（全服最低单价），
     // 不受自动卖钻开关/留底/每单数量限制；绑定钻永不计入可卖量。
+    // mod v0.0.4：币种跟随 sellToken（默认 USDT，可在市场页切 BEM），定价/价格保护/最小总价按该币种盘口与规则。
     async function triggerManualGemListing(g, qtyInput) {
       const qty = Math.floor(Number(qtyInput));
       if (!Number.isFinite(qty) || qty < 1) {
@@ -7609,42 +7625,50 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
         addLog('手动挂钻失败：总挂单已达 30 单上限，请先撤掉部分挂单');
         return false;
       }
-      // mod v0.0.3：拉最新 USDT 钻盘口，按深度参考价定价（累计 5000 钻深度价与地板×1.02 取低），
+      // mod v0.0.3：拉最新钻盘口，按深度参考价定价（累计 5000 钻深度价与地板×1.02 取低），
       // 不再直接跟单笔最低钓鱼/砸盘单；拟挂单价低于深度参考 80% 时弹窗确认防贱卖
-      let obNow = snap.token === 'USDT' ? snap.orderBook : null;
+      // mod v0.0.4：盘口/定价/确认/编码全部按 sellToken 币种（跨页拉 3 页按单价算地板与深度，sort=price 是整单总价序）
+      const sellTok = runtime.config.market?.sellToken === 'BEM' ? 'BEM' : 'USDT';
+      let obNow = snap.token === sellTok ? snap.orderBook : null;
       const net = refs.net || refs.market?.net;
       if (net && typeof net.api === 'function') {
         try {
-          const gemRes = await net.api('/market?kind=gem&token=USDT&sort=price&page=0');
-          const ob = P.analyzeMarketOrderBook({ gemList: gemRes?.list || [], token: 'USDT', bemUsd: Number(gemRes?.bemUsd) || 0 });
+          const pages = await Promise.all([0, 1, 2].map((pg) =>
+            net.api(`/market?kind=gem&token=${sellTok}&sort=price&page=${pg}`).catch(() => null)
+          ));
+          const gemList = pages.flatMap((r) => (Array.isArray(r?.list) ? r.list : []));
+          const bemUsdNow = Number(pages.find((r) => Number(r?.bemUsd) > 0)?.bemUsd) || 0;
+          const ob = P.analyzeMarketOrderBook({ gemList, token: sellTok, bemUsd: bemUsdNow });
           if (ob.gemLowestUnit > 0 || ob.gemDepth5000Unit > 0) obNow = ob;
         } catch {}
       }
       const depthRef = Number(obNow?.gemDepth5000Unit) > 0 ? Number(obNow.gemDepth5000Unit) : Number(obNow?.gemDepthRefUnit) || 0;
-      const priced = P.computeGemUnitPrice({ floorUnit: Number(obNow?.gemLowestUnit) || 0, depthRefUnit: depthRef, token: 'USDT' });
+      const priced = P.computeGemUnitPrice({ floorUnit: Number(obNow?.gemLowestUnit) || 0, depthRefUnit: depthRef, token: sellTok });
       const unit = priced.unit;
       if (!unit || !(unit > 0)) {
-        addLog('手动挂钻失败：全服暂无 USDT 钻参考单，无法适配最新价');
+        addLog(`手动挂钻失败：全服暂无 ${sellTok} 钻参考单，无法适配最新价`);
         return false;
       }
       if (P.needsManualPriceConfirm(unit, depthRef)) {
         const ok = typeof window !== 'undefined' && typeof window.confirm === 'function'
-          ? window.confirm(`拟挂单价 ${P.formatUnitPrice(unit)} USDT/钻，低于深度参考价 ${P.formatUnitPrice(depthRef)} 的 80%（地板价 ${P.formatUnitPrice(obNow?.gemLowestUnit || 0)}）。确认按此低价挂 ${qty} 颗？`)
+          ? window.confirm(`拟挂单价 ${P.formatUnitPrice(unit)} ${sellTok}/钻，低于深度参考价 ${P.formatUnitPrice(depthRef)} 的 80%（地板价 ${P.formatUnitPrice(obNow?.gemLowestUnit || 0)}）。确认按此低价挂 ${qty} 颗？`)
           : false;
         if (!ok) {
-          addLog(`手动挂钻已取消：单价 ${P.formatUnitPrice(unit)} 低于深度参考价 ${P.formatUnitPrice(depthRef)} 的 80%`);
+          addLog(`手动挂钻已取消：单价 ${P.formatUnitPrice(unit)} ${sellTok} 低于深度参考价 ${P.formatUnitPrice(depthRef)} 的 80%`);
           return false;
         }
       }
-      // USDT 价格单位=美分；服务端单笔下限 0.10 USDT（10 美分），低于下限时抬到下限
-      const totalCents = Math.max(10, Math.round(qty * unit * 100));
-      if (totalCents > F.MARKET_CFG.BOUNDS.USDT.max) {
-        addLog(`手动挂钻失败：总价 ${(totalCents / 100).toFixed(2)} USDT 超过市场单笔上限`);
+      // 服务端单笔下限：USDT 0.10（10 美分）/ BEM 0.01（1e6 单位，价格按 0.01 BEM 步长量化），低于下限时抬到下限
+      const minTotalDec = P.rawToDecimalPrice(sellTok, F.MARKET_CFG.BOUNDS[sellTok].min);
+      const totalDec = Math.max(minTotalDec, Math.round(qty * unit * 100) / 100);
+      const rawPrice = P.encodeMarketPrice(sellTok, totalDec);
+      if (!rawPrice) {
+        addLog(`手动挂钻失败：总价 ${totalDec.toFixed(2)} ${sellTok} 超出市场单笔合法范围`);
         return false;
       }
       const res = await executeMarketListing(
-        { kind: 'gem', token: 'USDT', price: totalCents, qty },
-        `手动挂钻 ${qty} 颗 -> ${(totalCents / 100).toFixed(2)} USDT (单价 ${P.formatUnitPrice(totalCents / 100 / qty)} · 地板价 ${P.formatUnitPrice(obNow?.gemLowestUnit || 0)} · 深度参考 ${P.formatUnitPrice(depthRef)})`
+        { kind: 'gem', token: sellTok, price: rawPrice, qty },
+        `手动挂钻 ${qty} 颗 -> ${P.formatMarketPrice(sellTok, rawPrice)} ${sellTok} (单价 ${P.formatUnitPrice(P.rawToDecimalPrice(sellTok, rawPrice) / qty)} · 地板价 ${P.formatUnitPrice(obNow?.gemLowestUnit || 0)} · 深度参考 ${P.formatUnitPrice(depthRef)})`
       );
       if (res.ok) {
         await refreshMarketSnapshot(true);
@@ -7699,7 +7723,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
         return false;
       }
       const mCfg = runtime.config.market || DEFAULT_CONFIG.market;
-      const token = mCfg.token === 'USDT' ? 'USDT' : 'BEM';
+      const token = mCfg.sellToken === 'BEM' ? 'BEM' : 'USDT'; // mod v0.0.4
       const sellables = P.evaluateSellableCards({
         cards: g.cards || [],
         squad: g.squad || [],
@@ -7927,7 +7951,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
         }
         if (mCfg.autoSellCard && runtime.marketSnapshot) {
           const snap = runtime.marketSnapshot;
-          const tok = mCfg.token === 'BEM' ? 'BEM' : 'USDT';
+          const tok = mCfg.sellToken === 'BEM' ? 'BEM' : 'USDT'; // mod v0.0.4
           const maxL = Math.max(1, Math.min(30, Number(mCfg.maxListings) || 10));
           const minFloor = Math.max(0.1, Number(mCfg.floorRelicPrice) || (tok === 'USDT' ? 0.8 : 0.14));
           if ((snap.listings?.length || 0) < maxL) {
@@ -9833,7 +9857,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
         const gems = P.computeTradableGems(g?.inv?.gem || 0, g?.gemBound || 0);
         const snap = runtime.marketSnapshot;
         const ob = snap?.orderBook;
-        const tok = m.token === 'USDT' ? 'USDT' : 'BEM';
+        const tok = m.sellToken === 'BEM' ? 'BEM' : 'USDT'; // mod v0.0.4：面板显示币种跟随 sellToken
         const lowestUnitTxt = ob?.gemLowestUnit ? `${P.formatUnitPrice(ob.gemLowestUnit)} ${tok}/钻` : '未读取(点刷新)';
         const balBem = snap ? P.formatMarketPrice('BEM', snap.balance?.BEM || 0) : '--';
         const balUsdt = snap ? P.formatMarketPrice('USDT', snap.balance?.USDT || 0) : '--';
@@ -9912,7 +9936,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
             <button class="b sec" id="sc-mk-refresh">🔄 刷新</button>
             <button class="b active" id="sc-mk-autofill" title="按当前全服最低市价自动填入保底价与每单钻数">✨ 市价</button>
             <input type="number" id="sc-mk-manual-qty" value="2000" min="1" step="1" title="手动挂钻数量（颗）" style="width:78px;">
-            <button class="b" id="sc-mk-manual-gem" title="按深度参考价手动挂钻（低于参考价80%会确认），数量自填">💎 手动挂钻</button>
+            <button class="b" id="sc-mk-manual-gem" title="按挂单币种的深度参考价手动挂钻（低于参考价80%会确认），数量自填">💎 手动挂钻</button>
             <button class="b sec" id="sc-mk-sell-relic">🏺 圣物</button>
           </div>
           <div class="grid">
@@ -9922,15 +9946,15 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
             <label class="chk"><span>自动卖圣物</span><input type="checkbox" data-p="market.autoSellRelic" ${m.autoSellRelic ? 'checked' : ''}></label>
             <label class="chk"><span>自动清理过期圣物单</span><input type="checkbox" data-p="market.autoCleanRelicListings" ${m.autoCleanRelicListings !== false ? 'checked' : ''}></label>
           </div>
+          <label class="fld"><span>挂单币种（钻/圣物/卡）</span>
+            <select data-p="market.sellToken" title="自动挂单、手动挂钻与改价的结算币种；切换后新单按该币种盘口贴地板定价，旧币种挂单不改价">
+              <option value="USDT" ${tok === 'USDT' ? 'selected' : ''}>USDT（默认）</option>
+              <option value="BEM" ${tok === 'BEM' ? 'selected' : ''}>BEM</option>
+            </select>
+          </label>
           ${cardsHtml}
           <details class="sub-fold">
             <summary>⚙ 价格与数量微调</summary>
-            <label class="fld"><span>结算币种</span>
-              <select data-p="market.token">
-                <option value="USDT" ${m.token === 'USDT' ? 'selected' : ''}>USDT</option>
-                <option value="BEM" ${m.token === 'BEM' ? 'selected' : ''}>BEM</option>
-              </select>
-            </label>
             <label class="fld"><span>每钻保底价 (${tok})</span><input type="number" step="0.0001" min="0.00001" data-p="market.floorUnitPrice" value="${m.floorUnitPrice}"></label>
             <label class="fld"><span>压低(%) · 0=平价</span><input type="number" step="0.5" min="0" max="20" data-p="market.undercutPct" value="${m.undercutPct}"></label>
             <label class="fld"><span>每单挂卖钻数 (1500~2000)</span><input type="number" min="1500" max="2000" data-p="market.batchQty" value="${m.batchQty}"></label>
@@ -10089,7 +10113,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
         mkAutoBtn.onclick = (e) => {
           e.currentTarget.blur();
           refreshMarketSnapshot(!runtime.marketSnapshot).then((snap) => {
-            const tok = runtime.config.market?.token === 'USDT' ? 'USDT' : 'BEM';
+            const tok = runtime.config.market?.sellToken === 'BEM' ? 'BEM' : 'USDT'; // mod v0.0.4
             const smart = P.computeSmartMarketDefaults(snap?.orderBook, tok);
             runtime.config.market = {
               ...runtime.config.market,
@@ -10171,11 +10195,17 @@ globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实�
           } else if (el.type === 'number') {
             obj[last] = Number(el.value);
           } else {
-            const strKeys = new Set(['unit', 'bossMode', 'alliancePolicy', 'token', 'priceMode', 'relicPolicy', 'monitorUrl', 'monitorLabel']);
+            const strKeys = new Set(['unit', 'bossMode', 'alliancePolicy', 'token', 'sellToken', 'priceMode', 'relicPolicy', 'monitorUrl', 'monitorLabel']);
             obj[last] = el.value === '' || Number.isNaN(Number(el.value)) || strKeys.has(last) ? el.value : Number(el.value);
           }
+          if (path[0] === 'market' && last === 'sellToken') {
+            // mod v0.0.4：切换挂单币种——同步镜像字段，立即按新币种拉盘口
+            runtime.config.market.sellToken = obj[last] === 'BEM' ? 'BEM' : 'USDT';
+            runtime.config.market.token = runtime.config.market.sellToken;
+            addLog(`💱 挂单币种切换为 ${runtime.config.market.sellToken}：新钻单/圣物/卡单按 ${runtime.config.market.sellToken} 盘口贴地板定价，旧币种挂单保持原价不改价`);
+          }
           persistConfig();
-          if (path[0] === 'market' && last === 'token') {
+          if (path[0] === 'market' && (last === 'token' || last === 'sellToken')) {
             refreshMarketSnapshot(true).then(() => renderShell());
           } else {
             if (path[0] === 'ui' && (last === 'monitorUrl' || last === 'monitorLabel')) {
