@@ -1,5 +1,5 @@
 'use strict';
-globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定钻模式，浏览器内点更新从 nuiqyng/suncrown-helper-mod 拉取
+globalThis.__SC_EXT_VERSION__ = "0.0.3"; // mod v0.0.3：自动挂单提速+实时地板定价+过期圣物单清理，浏览器内点更新从 nuiqyng/suncrown-helper-mod 拉取
 // === formulas.js ===
 /**
  * Suncrown (烈日王城) 精确游戏数值公式与常量表
@@ -4181,6 +4181,19 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
         }
       }
     }
+    // mod v0.0.3：累计深度 5000 钻参考价（手动挂钻定价用，跳过钓鱼/砸盘小单）
+    let gemDepth5000Unit = gemLowestUnit;
+    if (gemEntries.length > 0) {
+      let accQty5k = 0;
+      gemDepth5000Unit = gemEntries[gemEntries.length - 1].unit;
+      for (const e of gemEntries) {
+        accQty5k += e.qty;
+        if (accQty5k >= 5000) {
+          gemDepth5000Unit = e.unit;
+          break;
+        }
+      }
+    }
     // 用前 3 低价中的第 2 低或中位数做防钓鱼参考（避免单个 1 钻恶意超低单把跟价拉崩）
     const gemTop3MedianUnit =
       gemUnits.length >= 3
@@ -4220,6 +4233,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
       bemUsd: Number(bemUsd) > 0 ? Number(bemUsd) : 0,
       gemLowestUnit,
       gemDepthRefUnit,
+      gemDepth5000Unit,
       gemTop3MedianUnit,
       gemLowestOrder,
       gemCompetitorCount: gemUnits.length,
@@ -4228,8 +4242,56 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
     };
   }
 
+  // mod v0.0.3：实时地板定价。单价 = max(硬性 sanity 下限, min(深度参考价, 地板价×1.02))。
+  // 旧版固定保底 0.0004 在地板跌到 0.00025 后高出市价 60%，自动单长期卖不掉——保底价配置不再钳制跟价。
+  const GEM_SANITY_MIN_UNIT = { USDT: 0.00005, BEM: 0.00001 };
+  function computeGemUnitPrice({ floorUnit = 0, depthRefUnit = 0, token = 'USDT' } = {}) {
+    const sanity = GEM_SANITY_MIN_UNIT[token] || GEM_SANITY_MIN_UNIT.USDT;
+    const floor = Number(floorUnit) > 0 ? Number(floorUnit) : 0;
+    const depth = Number(depthRefUnit) > 0 ? Number(depthRefUnit) : 0;
+    if (!floor && !depth) return { unit: 0, sanity, source: 'no_ref' };
+    let unit;
+    let source;
+    if (floor && depth) {
+      unit = Math.min(depth, floor * 1.02);
+      source = depth <= floor * 1.02 ? 'depth_ref' : 'floor_plus2pct';
+    } else if (floor) {
+      unit = floor * 1.02;
+      source = 'floor_plus2pct';
+    } else {
+      unit = depth;
+      source = 'depth_ref';
+    }
+    if (unit < sanity) {
+      unit = sanity;
+      source = 'sanity_clamped';
+    }
+    return { unit, sanity, source, floorUnit: floor || null, depthRefUnit: depth || null };
+  }
+
+  // mod v0.0.3：手动挂钻价格保护——拟挂单价低于深度参考价 80% 时需用户确认
+  function needsManualPriceConfirm(unit, depthRefUnit) {
+    const u = Number(unit) || 0;
+    const ref = Number(depthRefUnit) || 0;
+    return u > 0 && ref > 0 && u < ref * 0.8;
+  }
+
+  // mod v0.0.3：过期圣物垃圾单清理规划——只撤挂满 24h 未成交的圣物单，每轮最多 5 单，最老的先撤
+  function planRelicCleanup({ listings = [], nowMs = Date.now(), maxAgeMs = 86400000, maxCancel = 5, firstSeenById = {} } = {}) {
+    const out = [];
+    for (const li of listings || []) {
+      if (!li || !li.id || li.kind !== 'relic' || li.status === 'held') continue;
+      const createdAt = Number(li.at || li.createdAt || 0) || Number(firstSeenById[li.id] || li.firstSeenAt || 0);
+      if (!createdAt) continue; // 年龄未知不撤（首次见到先记录，下轮再判）
+      const ageMs = nowMs - createdAt;
+      if (ageMs > maxAgeMs) out.push({ id: li.id, item: li.item || '', ageMs, price: li.price, token: li.token });
+    }
+    out.sort((a, b) => b.ageMs - a.ageMs);
+    return out.slice(0, Math.max(0, Math.floor(Number(maxCancel) || 0)));
+  }
+
   /**
-   * 自动挂单卖可交易钻石规划器（铁律：绝不动绑定钻、绝不低于保底单价、绝不超 30 单、避开小额 BEM 手续费向上取整坑）
+   * 自动挂单卖可交易钻石规划器（铁律：绝不动绑定钻、实时贴地板定价、绝不超 30 单、避开小额 BEM 手续费向上取整坑）
    */
   function planAutoGemListing({
     enabled = false,
@@ -4255,7 +4317,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
       return { shouldList: false, reason: 'max_listings', myListingsCount, maxListings };
     }
 
-    const cooldownMs = Math.max(30000, Number(marketCfg.cooldownMs) || 180000);
+    const cooldownMs = Math.max(10000, Number(marketCfg.cooldownMs) || 15000); // mod v0.0.3：挂单冷却下限 10s（原 30s+60s 配置+jitter 拖慢出货）
     if (!manual && lastListAtMs > 0 && nowMs - lastListAtMs < cooldownMs) {
       return { shouldList: false, reason: 'cooldown', waitSec: Math.ceil((cooldownMs - (nowMs - lastListAtMs)) / 1000) };
     }
@@ -4278,37 +4340,35 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
     }
 
     const priceMode = marketCfg.priceMode === 'fixed' ? 'fixed' : 'follow_market';
-    const floorUnitPrice = Math.max(0.00001, Number(marketCfg.floorUnitPrice) || (token === 'USDT' ? 0.0004 : 0.00006));
+    // mod v0.0.3：floorUnitPrice 配置仅作历史参考，不再钳制跟价（地板跌破旧保底时旧逻辑把单价顶在市价上方卖不掉）
+    const sanityMinUnit = GEM_SANITY_MIN_UNIT[token] || GEM_SANITY_MIN_UNIT.USDT;
     const fixedUnitPrice = Math.max(0, Number(marketCfg.fixedUnitPrice) || 0);
     const undercutPct = Math.max(0, Math.min(20, Number(marketCfg.undercutPct) || 0));
+    const liveFloorUnit = Number(marketRef?.gemLowestUnit) > 0 ? Number(marketRef.gemLowestUnit) : 0;
+    const depthRefUnit = Number(marketRef?.gemDepthRefUnit) > 0 ? Number(marketRef.gemDepthRefUnit) : 0;
 
     let chosenUnit = 0;
     let pricingSource = 'fixed';
     if (priceMode === 'follow_market') {
-      const refUnit = marketRef?.gemDepthRefUnit || marketRef?.gemLowestUnit;
-      if (refUnit && refUnit > 0) {
-        const rawFollow = refUnit * (1 - undercutPct / 100);
-        if (rawFollow < floorUnitPrice) {
-          chosenUnit = floorUnitPrice;
-          pricingSource = 'floor_clamped';
-        } else {
-          chosenUnit = rawFollow;
-          pricingSource = 'follow_market';
-        }
+      if (liveFloorUnit > 0 || depthRefUnit > 0) {
+        const priced = computeGemUnitPrice({ floorUnit: liveFloorUnit, depthRefUnit, token });
+        chosenUnit = priced.unit * (1 - undercutPct / 100);
+        if (chosenUnit < sanityMinUnit) chosenUnit = sanityMinUnit;
+        pricingSource = priced.source;
       } else if (manual && fixedUnitPrice > 0) {
-        chosenUnit = Math.max(floorUnitPrice, fixedUnitPrice);
+        chosenUnit = Math.max(sanityMinUnit, fixedUnitPrice);
         pricingSource = 'fallback_fixed';
       } else {
         return { shouldList: false, reason: 'no_market_ref' };
       }
     } else {
       if (fixedUnitPrice <= 0) return { shouldList: false, reason: 'invalid_fixed_price' };
-      chosenUnit = Math.max(floorUnitPrice, fixedUnitPrice);
-      pricingSource = fixedUnitPrice < floorUnitPrice ? 'floor_clamped' : 'fixed';
+      chosenUnit = Math.max(sanityMinUnit, fixedUnitPrice);
+      pricingSource = fixedUnitPrice < sanityMinUnit ? 'sanity_clamped' : 'fixed';
     }
 
-    // 向上取整到分，绝不因四舍五入低于保底单价
-    const minTotalByFloor = Math.ceil(floorUnitPrice * batchQty * 100) / 100;
+    // 向上取整到分，绝不因四舍五入低于 sanity 下限
+    const minTotalByFloor = Math.ceil(sanityMinUnit * batchQty * 100) / 100;
     const rawTotalDec = Math.max(minTotalByFloor, Math.round(chosenUnit * batchQty * 100) / 100);
     const rawPrice = encodeMarketPrice(token, rawTotalDec);
     if (!rawPrice) {
@@ -4342,6 +4402,8 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
       netDec: rawToDecimalPrice(token, netRaw),
       unitPrice: decPrice / batchQty,
       pricingSource,
+      floorUnit: liveFloorUnit || null,
+      depthRefUnit: depthRefUnit || null,
       reason: 'ready'
     };
   }
@@ -4519,24 +4581,29 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
     const token = marketCfg.token === 'USDT' ? 'USDT' : 'BEM';
     const rawUndercut = marketCfg.undercutPct;
     const undercutPct = Math.max(0, Math.min(20, rawUndercut != null && Number.isFinite(Number(rawUndercut)) ? Number(rawUndercut) : 0));
-    const floorUnitPrice = Math.max(0.00001, Number(marketCfg.floorUnitPrice) || (token === 'USDT' ? 0.0004 : 0.00006));
+    const sanityMinUnit = GEM_SANITY_MIN_UNIT[token] || GEM_SANITY_MIN_UNIT.USDT;
     const floorRelicPrice = Math.max(0.05, Number(marketCfg.floorRelicPrice) || (token === 'USDT' ? 0.8 : 0.14));
 
     const gemCompRef = marketRef.gemDepthRefUnit || marketRef.gemLowestUnit || 0;
+    const liveFloorUnit = Number(marketRef.gemLowestUnit) > 0 ? Number(marketRef.gemLowestUnit) : 0;
     for (const li of myListings) {
       if (!li || !li.id || li.status === 'held' || li.token !== token) continue;
-      const createdAt = Number(li.at || li.createdAt || 0);
-      if (createdAt > 0 && nowMs - createdAt < minAgeMs) continue;
+      const createdAt = Number(li.at || li.createdAt || li.firstSeenAt || 0);
+      const ageMs = createdAt > 0 ? nowMs - createdAt : null; // null=年龄未知（旧单无时间戳）
+      if (ageMs !== null && ageMs < minAgeMs) continue;
 
       if (li.kind === 'gem' && li.qty > 0 && gemCompRef > 0) {
         const myUnit = rawToDecimalPrice(token, li.price) / li.qty;
         const compUnit = gemCompRef;
-        // 防踩踏阈值：只有真实有深度 (>=150钻) 的市场价低于我方 >1.5% 才触发重挂，且按 undercutPct=0% 平价跟齐不杀价！
-        if (myUnit > compUnit * 1.015) {
-          const targetUnit = Math.max(floorUnitPrice, compUnit * (1 - undercutPct / 100));
-          // 只有重挂后的目标单价确实低于我方现价 >= 1% 才值得撤单重挂（若我方已贴死保底价或平价则不白折腾）
+        // mod v0.0.3 双触发：①挂满 30 分钟且高出实时地板 >20%（地板暴跌后旧单滞销）；
+        // ②深度参考价低于我方 >1.5%（原防压价）。重挂价走实时地板定价，不再被旧保底价钳住。
+        const staleAboveFloor = liveFloorUnit > 0 && myUnit > liveFloorUnit * 1.2 && (ageMs === null || ageMs >= 1800000);
+        if (staleAboveFloor || myUnit > compUnit * 1.015) {
+          const priced = computeGemUnitPrice({ floorUnit: liveFloorUnit, depthRefUnit: compUnit, token });
+          const targetUnit = Math.max(sanityMinUnit, priced.unit * (1 - undercutPct / 100));
+          // 只有重挂后的目标单价确实低于我方现价 >= 1% 才值得撤单重挂
           if (targetUnit < myUnit * 0.99) {
-            const newRaw = encodeMarketPrice(token, Math.max(floorUnitPrice * li.qty, targetUnit * li.qty));
+            const newRaw = encodeMarketPrice(token, Math.max(sanityMinUnit * li.qty, targetUnit * li.qty));
             if (newRaw && newRaw < li.price && computeMarketFee(newRaw, token) / newRaw <= 0.2) {
               return {
                 shouldReprice: true,
@@ -4866,7 +4933,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
   /**
    * 全动态市场参数校准引擎（支持打金 goldfarm 与冲级 smart 溢余变现双模式）：
    *  - 严格尊重当前结算币种（默认锁定流动性最高的 USDT），绝不擅自跨币种切换导致有价无市或余额分散凑不够提现门槛；
-   *  - 内置极端反钓鱼硬底线（USDT >= 0.0004/钻，BEM >= 0.00006/钻），既防恶意超低价钓鱼拉穿底线，又允许紧跟真实深度的全服行情成交不积压死单；
+   *  - mod v0.0.3 实时地板定价：单价 = max(sanity 硬下限 USDT 0.00005/钻，min(深度参考价，地板价×1.02))，地板暴跌时自动跟价不积压死单；
    *  - 打金模式 (goldfarm)：护钻锁级、0 留底、最多 10 单、全开卖钻/卖圣物/卖卡/20连抽；
    *  - 冲级模式 (smart)：不护钻不锁级、按当前等级动态留底 (computeSmartGemReserve)、单号最多同时挂 1 单平滑出货不砸盘，仅自动卖溢余钻与防压价重挂。
    */
@@ -4886,10 +4953,15 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
     const rate = Number(bemUsd) > 0 ? Number(bemUsd) : Number(chosenBook?.bemUsd) || 7;
 
     const base = computeSmartMarketDefaults(chosenBook || { bemUsd: rate }, chosenToken);
-    const hardFloor = chosenToken === 'USDT' ? 0.0004 : 0.00006;
-    const roundUnit = (v) => Number(Math.max(0.00005, v).toFixed(v >= 0.01 ? 4 : 5));
-    const floorUnitPrice = roundUnit(Math.max(hardFloor, base.floorUnitPrice));
-    const fixedUnitPrice = roundUnit(Math.max(floorUnitPrice * 1.15, base.fixedUnitPrice));
+    // mod v0.0.3：废除 0.0004 硬保底（地板跌到 0.00025 后自动单高出市价 60% 卖不掉），
+    // 改实时地板定价：单价 = max(sanity 下限, min(深度参考, 地板×1.02))
+    const sanityMin = GEM_SANITY_MIN_UNIT[chosenToken] || GEM_SANITY_MIN_UNIT.USDT;
+    const liveFloorUnit = Number(chosenBook?.gemLowestUnit) > 0 ? Number(chosenBook.gemLowestUnit) : 0;
+    const depthRefUnit = Number(chosenBook?.gemDepthRefUnit) > 0 ? Number(chosenBook.gemDepthRefUnit) : 0;
+    const priced = computeGemUnitPrice({ floorUnit: liveFloorUnit, depthRefUnit, token: chosenToken });
+    const roundUnit = (v) => Number(Math.max(sanityMin, v).toFixed(v >= 0.01 ? 4 : 6));
+    const floorUnitPrice = roundUnit(liveFloorUnit || base.floorUnitPrice);
+    const fixedUnitPrice = roundUnit(priced.unit > 0 ? priced.unit : base.fixedUnitPrice);
     const isSmart = presetMode === 'smart';
     const keepBool = (v, fallback) => (typeof v === 'boolean' ? v : fallback);
 
@@ -4901,11 +4973,16 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
       autoSellCard: keepBool(currentCfg?.autoSellCard, !isSmart),
       autoGacha20: false, // mod v0.0.1：自动抽卡关闭，动态校准不得打开
       autoReprice: keepBool(currentCfg?.autoReprice, true),
+      autoCleanRelicListings: keepBool(currentCfg?.autoCleanRelicListings, true), // mod v0.0.3：过期圣物单自动清理默认开
       protectTradableGems: keepBool(currentCfg?.protectTradableGems, !isSmart),
       token: chosenToken,
       priceMode: 'follow_market',
       undercutPct: 0, // 全员 0% 平价排队防互卷砸盘
-      repriceMinAgeMin: 8, // mod：被压价后更快撤单重挂（原 15 分钟）
+      repriceMinAgeMin: 8, // mod：被压价后更快撤单重挂（原 15 分钟）；高出地板 >20% 的旧单另有 30 分钟触发线
+      repriceCooldownMs: 600000, // mod v0.0.3：改价限频 >=10 分钟、每轮最多 1 单
+      cooldownMs: 15000, // mod v0.0.3：挂单冷却 60s -> 15s，溢出满 1500 快速补满 3 槽
+      liveFloorUnit: liveFloorUnit || null,
+      chosenUnitPrice: priced.unit > 0 ? priced.unit : null,
       floorUnitPrice,
       fixedUnitPrice,
       reserveGems: 10, // mod v0.0.1：双模式留底固定 10 颗
@@ -5018,6 +5095,9 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
     encodeMarketPrice,
     computeTradableGems,
     analyzeMarketOrderBook,
+    computeGemUnitPrice,
+    needsManualPriceConfirm,
+    planRelicCleanup,
     planAutoGemListing,
     planAutoRelicListing,
     evaluateSellableCards,
@@ -5056,7 +5136,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
   'use strict';
 
   const DEFAULT_CONFIG = {
-    version: 45, // mod v0.0.2：升版触发一次预设重应用（仅绑定钻自动升级默认开生效）
+    version: 46, // mod v0.0.3：升版触发一次预设重应用（挂单提速/实时地板定价/圣物清理默认生效）
     enabled: false,
     presetMode: 'goldfarm', // 双模式精简架构：'smart' (🚀 升级) | 'goldfarm' (💰 打金，含 Lv.0-17 护钻起号 -> Lv.18+ 自动变现)
     autoUpgrade: false, // mod v0.0.1：全量自动升级开关（可动用可交易钻），默认关
@@ -5145,20 +5225,21 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
       autoSellRelic: false,
       autoSellCard: false, // 自动把闲置非VIP可交易极品卡按全服参考价挂单变现
       autoGacha20: false, // 绑定钻攒满 850 颗自动 20 连抽洗可卖极品卡（严禁动用可交易钻）
-      autoReprice: false, // 挂单被压价超时后自动撤单重挂到第一名（严格受保底价保护）
+      autoReprice: false, // 挂单被压价超时后自动撤单重挂到第一名（mod v0.0.3：实时地板定价，高出地板>20%满30分钟也触发）
+      autoCleanRelicListings: true, // mod v0.0.3：自动撤掉挂满 24h 未成交的圣物垃圾单（每 10 分钟最多撤 5 单）
       repriceMinAgeMin: 15, // 至少挂满多少分钟未成交且被压价才撤单重挂
       protectTradableGems: false,
       token: 'BEM', // 'BEM' | 'USDT'
       priceMode: 'follow_market', // 'follow_market' | 'fixed'
       undercutPct: 0, // 跟全服真实深度价压低百分比 (默认 0% 平价排队，杜绝多号/朋友间互相砸盘卷地板)
-      floorUnitPrice: 0.0007, // 每颗钻保底单价（铁律，绝不低于此价；实测市价约 0.0009 BEM）
+      floorUnitPrice: 0.00025, // mod v0.0.3：仅作参考显示，自动定价改实时贴地板（硬下限 USDT 0.00005/颗）
       fixedUnitPrice: 0.0009, // 固定单价模式或全服无参考价时的单价
       reserveGems: 10, // mod v0.0.1：留底可交易钻石固定 10 颗（不卖）
       batchQty: 1500, // mod 硬性要求：每单挂卖 1500~2000 颗，溢出累计满 1500 才挂
       maxListings: 10, // 最多同时在售挂单数（服务端硬上限 30）
       relicPolicy: 'overflow5', // 'overflow5' | 'non_core' | 'all_spare'
       floorRelicPrice: 0.15, // 每层圣物保底总价（0.15 BEM ≈ $1.05）
-      cooldownMs: 60000 // mod：挂单间隔 180s -> 60s，加快出货
+      cooldownMs: 15000 // mod v0.0.3：挂单冷却 15s（原 60s+jitter），溢出满 1500 快速补满 3 槽
     },
     // 界面状态
     ui: {
@@ -5283,7 +5364,8 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
         cfg.market.reserveGems = 10; // mod v0.0.1：留底 10 颗
         cfg.market.maxListings = 3; // mod：原 1 单 -> 3 单
         cfg.market.batchQty = Math.max(1500, Math.min(2000, Number(cfg.market.batchQty) || 1500));
-        cfg.market.cooldownMs = 60000;
+        cfg.market.cooldownMs = 15000; // mod v0.0.3：挂单提速
+        cfg.market.autoCleanRelicListings = true;
         cfg.market.autoSellGem = true;
         cfg.market.autoReprice = true;
         cfg.market.autoSellRelic = false;
@@ -5303,7 +5385,8 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
         cfg.market.reserveGems = 10; // mod v0.0.1：留底 10 颗
         cfg.market.repriceMinAgeMin = 8;
         cfg.market.batchQty = Math.max(1500, Math.min(2000, Number(cfg.market.batchQty) || 1500));
-        cfg.market.cooldownMs = 60000;
+        cfg.market.cooldownMs = 15000; // mod v0.0.3：挂单提速
+        cfg.market.autoCleanRelicListings = true;
         cfg.market.protectTradableGems = true;
         cfg.market.autoSellGem = true;
         cfg.market.autoSellRelic = true;
@@ -5672,6 +5755,10 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
       marketJitterMs: Math.floor(Math.random() * 45000), // 多号随机错峰 0~45s，避免同秒齐刷刷撞单
       marketSnapshot: null,
       marketLastError: '',
+      marketFastPoll: false, // mod v0.0.3：有可卖溢出钻时市场快照快轮询
+      nextMarketCheckAt: 0, // mod v0.0.3：挂单成功后 ~15s 复查补槽
+      lastRelicCleanupAt: 0, // mod v0.0.3：过期圣物单清理限频
+      listingFirstSeen: (() => { try { return JSON.parse(localStorage.getItem('sc_listing_first_seen_v1') || '{}') || {}; } catch { return {}; } })(),
       lastWorldBossPollAt: 0,
       lastWorldBossFightAt: 0,
       lastOasisAttemptAt: 0,
@@ -7305,7 +7392,9 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
       const net = refs.net || refs.market?.net;
       if (!net || typeof net.api !== 'function' || runtime.marketBusy) return runtime.marketSnapshot;
       const now = Date.now();
-      if (!force && runtime.marketSnapshot && now - runtime.lastMarketPollAt < 75000) {
+      // mod v0.0.3：有可卖溢出时快照缓存 75s -> 15s，避免行情/挂单状态滞后拖慢补单
+      const pollCacheMs = runtime.marketFastPoll ? 15000 : 60000;
+      if (!force && runtime.marketSnapshot && now - runtime.lastMarketPollAt < pollCacheMs) {
         return runtime.marketSnapshot;
       }
       runtime.marketBusy = true;
@@ -7353,7 +7442,8 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
           if (changed) {
             persistConfig();
             const resNote = dyn.reserveGems > 0 ? ` · 安全留底 ${dyn.reserveGems} 钻` : '';
-            addLog(`🤖 动态市场校准：${dyn.token} · 保底 ${dyn.floorUnitPrice} · 每单 ${dyn.batchQty} 钻${resNote}`);
+            // mod v0.0.3：校准日志显示实时地板价与选定挂单单价
+            addLog(`🤖 动态市场校准：${dyn.token} · 地板价 ${dyn.liveFloorUnit ? P.formatUnitPrice(dyn.liveFloorUnit) : '--'} · 挂单单价 ${dyn.chosenUnitPrice ? P.formatUnitPrice(dyn.chosenUnitPrice) : '--'} · 每单 ${dyn.batchQty} 钻${resNote}`);
           }
         }
         const awayCardIds = Array.isArray(awayRes?.cards) ? awayRes.cards : [];
@@ -7381,6 +7471,18 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
         };
         runtime.marketSnapshot = snapshot;
         runtime.marketLastError = '';
+        // mod v0.0.3：记录挂单首次见到时间（圣物过期清理/改价年龄判定，服务端无时间戳时兜底），持久化防刷新重置
+        try {
+          const seen = runtime.listingFirstSeen || (runtime.listingFirstSeen = {});
+          const aliveIds = new Set();
+          for (const li of snapshot.listings) {
+            if (!li || !li.id) continue;
+            aliveIds.add(String(li.id));
+            if (!seen[li.id]) seen[li.id] = Number(li.at || li.createdAt || 0) || now;
+          }
+          for (const id of Object.keys(seen)) if (!aliveIds.has(String(id))) delete seen[id];
+          localStorage.setItem('sc_listing_first_seen_v1', JSON.stringify(seen));
+        } catch {}
         return snapshot;
       } catch (err) {
         runtime.marketLastError = err?.message || 'net_err';
@@ -7410,7 +7512,8 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
         return { ok: true };
       } catch (err) {
         const msg = err?.message || 'unknown';
-        runtime.marketFailUntil = Date.now() + 60000;
+        // mod v0.0.3：限流类失败只挡 20s（与全局退避对齐），退避一过钻单优先重试；其它失败仍挡 60s
+        runtime.marketFailUntil = Date.now() + (msg === 'rate' || msg === 'busy' ? 20000 : 60000);
         if (msg === 'rate' || msg === 'busy') setBackoff(15000, `market_${msg}`);
         const cnErr = msg === 'sell_lv' ? '老家需达到 18 级才能挂卖单' : msg;
         addLog(`挂单失败 (${label}): ${cnErr}`);
@@ -7470,9 +7573,10 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
       }
       const res = await executeMarketListing(
         { kind: 'gem', token: plan.token, price: plan.rawPrice, qty: plan.qty },
-        `${plan.qty} 可交易钻 -> ${plan.displayPrice} ${plan.token} (单价 ${P.formatUnitPrice(plan.unitPrice)} · 税后实得 ${plan.netDec.toFixed(2)})`
+        `${plan.qty} 可交易钻 -> ${plan.displayPrice} ${plan.token} (单价 ${P.formatUnitPrice(plan.unitPrice)} · 地板价 ${plan.floorUnit ? P.formatUnitPrice(plan.floorUnit) : '--'} · 税后实得 ${plan.netDec.toFixed(2)})`
       );
       if (res.ok) {
+        runtime.nextMarketCheckAt = Date.now() + 15000; // mod v0.0.3：15s 后复查，溢出还够就补满剩余槽位
         await refreshMarketSnapshot(true);
         renderShell();
       }
@@ -7505,19 +7609,32 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
         addLog('手动挂钻失败：总挂单已达 30 单上限，请先撤掉部分挂单');
         return false;
       }
-      // 拉最新 USDT 钻盘口取地板价（快照币种可能不是 USDT，故单独拉）
-      let unit = snap.token === 'USDT' ? snap.orderBook?.gemLowestUnit : null;
+      // mod v0.0.3：拉最新 USDT 钻盘口，按深度参考价定价（累计 5000 钻深度价与地板×1.02 取低），
+      // 不再直接跟单笔最低钓鱼/砸盘单；拟挂单价低于深度参考 80% 时弹窗确认防贱卖
+      let obNow = snap.token === 'USDT' ? snap.orderBook : null;
       const net = refs.net || refs.market?.net;
       if (net && typeof net.api === 'function') {
         try {
           const gemRes = await net.api('/market?kind=gem&token=USDT&sort=price&page=0');
           const ob = P.analyzeMarketOrderBook({ gemList: gemRes?.list || [], token: 'USDT', bemUsd: Number(gemRes?.bemUsd) || 0 });
-          if (ob.gemLowestUnit > 0) unit = ob.gemLowestUnit;
+          if (ob.gemLowestUnit > 0 || ob.gemDepth5000Unit > 0) obNow = ob;
         } catch {}
       }
+      const depthRef = Number(obNow?.gemDepth5000Unit) > 0 ? Number(obNow.gemDepth5000Unit) : Number(obNow?.gemDepthRefUnit) || 0;
+      const priced = P.computeGemUnitPrice({ floorUnit: Number(obNow?.gemLowestUnit) || 0, depthRefUnit: depthRef, token: 'USDT' });
+      const unit = priced.unit;
       if (!unit || !(unit > 0)) {
         addLog('手动挂钻失败：全服暂无 USDT 钻参考单，无法适配最新价');
         return false;
+      }
+      if (P.needsManualPriceConfirm(unit, depthRef)) {
+        const ok = typeof window !== 'undefined' && typeof window.confirm === 'function'
+          ? window.confirm(`拟挂单价 ${P.formatUnitPrice(unit)} USDT/钻，低于深度参考价 ${P.formatUnitPrice(depthRef)} 的 80%（地板价 ${P.formatUnitPrice(obNow?.gemLowestUnit || 0)}）。确认按此低价挂 ${qty} 颗？`)
+          : false;
+        if (!ok) {
+          addLog(`手动挂钻已取消：单价 ${P.formatUnitPrice(unit)} 低于深度参考价 ${P.formatUnitPrice(depthRef)} 的 80%`);
+          return false;
+        }
       }
       // USDT 价格单位=美分；服务端单笔下限 0.10 USDT（10 美分），低于下限时抬到下限
       const totalCents = Math.max(10, Math.round(qty * unit * 100));
@@ -7527,7 +7644,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
       }
       const res = await executeMarketListing(
         { kind: 'gem', token: 'USDT', price: totalCents, qty },
-        `手动挂钻 ${qty} 颗 -> ${(totalCents / 100).toFixed(2)} USDT (单价 ${P.formatUnitPrice(totalCents / 100 / qty)} · 最新地板价 ${P.formatUnitPrice(unit)})`
+        `手动挂钻 ${qty} 颗 -> ${(totalCents / 100).toFixed(2)} USDT (单价 ${P.formatUnitPrice(totalCents / 100 / qty)} · 地板价 ${P.formatUnitPrice(obNow?.gemLowestUnit || 0)} · 深度参考 ${P.formatUnitPrice(depthRef)})`
       );
       if (res.ok) {
         await refreshMarketSnapshot(true);
@@ -7671,48 +7788,111 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
       }
     }
 
+    // mod v0.0.3：过期圣物垃圾单自动清理（挂满 24h 未成交，每 10 分钟最多撤 5 单，只撤圣物）
+    async function executeRelicCleanup() {
+      const market = refs.market;
+      const net = market?.net || refs.net;
+      const snap = runtime.marketSnapshot;
+      if (!market || !net || !snap?.listings?.length || runtime.marketBusy || !canNetworkAction()) return false;
+      const plan = P.planRelicCleanup({
+        listings: snap.listings,
+        nowMs: Date.now(),
+        maxAgeMs: 86400000,
+        maxCancel: 5,
+        firstSeenById: runtime.listingFirstSeen || {}
+      });
+      if (!plan.length) return false;
+      runtime.marketBusy = true;
+      let cancelled = 0;
+      try {
+        for (const item of plan) {
+          try {
+            await net.api('/market/cancel', { method: 'POST', body: { id: item.id } });
+            cancelled++;
+            addLog(`🧹 自动清理过期圣物单：${F.RELIC_MAP?.[item.item]?.zh || item.item || item.id}（已挂 ${Math.floor(item.ageMs / 3600000)} 小时未成交）`);
+          } catch (err) {
+            const msg = err?.message || '';
+            if (msg === 'rate' || msg === 'busy') {
+              setBackoff(15000, `relic_cleanup_${msg}`);
+              break;
+            }
+          }
+        }
+        if (cancelled > 0) await market.onChanged();
+      } finally {
+        runtime.marketBusy = false;
+      }
+      return cancelled > 0;
+    }
+
     function tryMarketMaintenance(g, now) {
       const mCfg = runtime.config.market;
       if (!mCfg || g.arena || g.down || !canNetworkAction() || runtime.marketBusy) return;
       const uiOnMarketTab = Boolean(runtime.config.ui?.showAdvanced && runtime.config.ui?.advTab === 'market');
       const isGoldfarmLv18 = runtime.config.presetMode === 'goldfarm' && (g.shelter?.lv || 0) >= F.MARKET_CFG.MIN_SELL_HOME_LV;
       const isAutoLv18 = (isGoldfarmLv18 || Boolean(mCfg.dynamicAuto)) && (g.shelter?.lv || 0) >= F.MARKET_CFG.MIN_SELL_HOME_LV;
-      const autoOn = Boolean(isAutoLv18 || mCfg.autoSellGem || mCfg.autoSellRelic || mCfg.autoSellCard || mCfg.autoGacha20 || mCfg.autoReprice);
+      const autoOn = Boolean(isAutoLv18 || mCfg.autoSellGem || mCfg.autoSellRelic || mCfg.autoSellCard || mCfg.autoGacha20 || mCfg.autoReprice || mCfg.autoCleanRelicListings);
       if (!autoOn && !uiOnMarketTab) return;
 
-      if (now - runtime.lastMarketPollAt >= 90000) {
+      // mod v0.0.3：可卖溢出判定（可交易-留底10 >= 1500 且钻单槽未满）——溢出存在时市场快轮询、钻单优先、免 jitter、夜间可挂
+      const gemSplit = P.computeTradableGems(g.inv?.gem || 0, g.gemBound || 0);
+      const snapListings = runtime.marketSnapshot?.listings || [];
+      const gemLotCount = snapListings.filter((l) => l && l.kind === 'gem').length;
+      const gemMaxLots = runtime.config.presetMode === 'smart' ? 3 : Math.max(1, Math.min(30, Number(mCfg.maxListings) || 10));
+      const gemOverflow = Boolean(
+        mCfg.autoSellGem &&
+        (g.shelter?.lv || 0) >= F.MARKET_CFG.MIN_SELL_HOME_LV &&
+        gemSplit.tradable - 10 >= 1500 &&
+        gemLotCount < gemMaxLots &&
+        snapListings.length < 30
+      );
+      runtime.marketFastPoll = gemOverflow;
+
+      const pollGapMs = gemOverflow ? 20000 : 60000;
+      if (now - runtime.lastMarketPollAt >= pollGapMs || (gemOverflow && now >= (runtime.nextMarketCheckAt || 0) && now - runtime.lastMarketPollAt >= 15000)) {
         refreshMarketSnapshot(false).then(() => {
           if (uiOnMarketTab) renderShell();
         });
-        return;
+        if (!gemOverflow) return;
+        // 溢出时刷新与挂单同拍进行：快照稍旧也可先挂（定价用最近盘口），不等下一轮
       }
       if (!refs.market) return;
-      if (runtime.marketSnapshot?.box?.length) {
+      if (runtime.marketSnapshot?.box?.length && !gemOverflow) {
         claimMarketBoxIfAny().then((ok) => {
           if (ok) refreshMarketSnapshot(true).then(() => uiOnMarketTab && renderShell());
         });
         return;
       }
-      if (!autoOn || g.phase !== 'day') return;
+      if (!autoOn) return;
       if ((g.shelter?.lv || 0) < F.MARKET_CFG.MIN_SELL_HOME_LV) return;
       if (now < (runtime.marketFailUntil || 0)) return;
 
+      const isDay = g.phase === 'day';
+
       // 绑定钻洗钱机：严格校验「绑定钻 >= 850」(绝不动用可交易钻) 自动 20 连抽洗可卖极品卡（仅打金模式默认开启，冲级模式留钻升级）
-      if (mCfg.autoGacha20 && typeof g.draw === 'function' && !g.drawPending) {
-        const gSplit = P.computeTradableGems(g.inv?.gem || 0, g.gemBound || 0);
-        if (gSplit.bound >= F.GACHA_PACKS[20] && now - (runtime.lastGachaAt || 0) > 30000) {
+      if (isDay && !gemOverflow && mCfg.autoGacha20 && typeof g.draw === 'function' && !g.drawPending) {
+        if (gemSplit.bound >= F.GACHA_PACKS[20] && now - (runtime.lastGachaAt || 0) > 30000) {
           runtime.lastGachaAt = now;
-          if (tryEconCall('gacha20', 25000, () => g.draw(20), `🎲 绑定钻满 ${gSplit.bound} 颗 · 自动 20 连抽洗可卖极品卡！`)) {
+          if (tryEconCall('gacha20', 25000, () => g.draw(20), `🎲 绑定钻满 ${gemSplit.bound} 颗 · 自动 20 连抽洗可卖极品卡！`)) {
             return;
           }
         }
       }
 
-      // 优先检查是否有超时被压价的在售挂单需要撤单重挂第一名
-      if (mCfg.autoReprice && runtime.marketSnapshot?.listings?.length) {
+      // mod v0.0.3：过期圣物单清理（10 分钟一轮、最多撤 5 单；钻溢出时让路给钻单）
+      if (!gemOverflow && mCfg.autoCleanRelicListings !== false && runtime.marketSnapshot?.listings?.length && now - (runtime.lastRelicCleanupAt || 0) >= 600000) {
+        runtime.lastRelicCleanupAt = now;
+        executeRelicCleanup().then((ok) => {
+          if (ok) refreshMarketSnapshot(true).then(() => uiOnMarketTab && renderShell());
+        });
+        return;
+      }
+
+      // 优先检查是否有超时被压价的在售挂单需要撤单重挂第一名（钻溢出时先挂新单，改价让路）
+      if (!gemOverflow && mCfg.autoReprice && runtime.marketSnapshot?.listings?.length) {
         const repPlan = P.planMarketReprice({
           enabled: true,
-          myListings: runtime.marketSnapshot.listings,
+          myListings: runtime.marketSnapshot.listings.map((li) => ({ ...li, firstSeenAt: runtime.listingFirstSeen?.[li.id] || 0 })),
           marketRef: runtime.marketSnapshot.orderBook,
           marketCfg: {
             ...mCfg,
@@ -7729,8 +7909,16 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
         }
       }
 
+      // mod v0.0.3：钻溢出时免 jitter、冷却只看 15s 挂单间隔，夜间照常挂；圣物/卡仍走原冷却+jitter 且仅白天
+      const sinceLastList = now - runtime.lastMarketListAt;
+      const gemCooldownMs = Math.max(10000, Number(mCfg.cooldownMs) || 15000);
+      if (gemOverflow && sinceLastList >= gemCooldownMs) {
+        triggerGemListing(g, false);
+        return;
+      }
+      if (!isDay) return;
       const jitterMs = Number(runtime.marketJitterMs) || 0;
-      if (now - runtime.lastMarketListAt < Math.max(30000, Number(mCfg.cooldownMs) || 180000) + jitterMs) return;
+      if (sinceLastList < Math.max(30000, Number(mCfg.cooldownMs) || 15000) + jitterMs) return;
 
       const tryNextSell = async () => {
         if (mCfg.autoSellRelic) {
@@ -9724,7 +9912,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
             <button class="b sec" id="sc-mk-refresh">🔄 刷新</button>
             <button class="b active" id="sc-mk-autofill" title="按当前全服最低市价自动填入保底价与每单钻数">✨ 市价</button>
             <input type="number" id="sc-mk-manual-qty" value="2000" min="1" step="1" title="手动挂钻数量（颗）" style="width:78px;">
-            <button class="b" id="sc-mk-manual-gem" title="按最新 USDT 地板价手动挂钻，数量自填">💎 手动挂钻</button>
+            <button class="b" id="sc-mk-manual-gem" title="按深度参考价手动挂钻（低于参考价80%会确认），数量自填">💎 手动挂钻</button>
             <button class="b sec" id="sc-mk-sell-relic">🏺 圣物</button>
           </div>
           <div class="grid">
@@ -9732,6 +9920,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.2"; // mod v0.0.2：自动升级仅绑定�
             <label class="chk"><span>自动卖钻</span><input type="checkbox" data-p="market.autoSellGem" ${m.autoSellGem ? 'checked' : ''}></label>
             <label class="chk"><span>保护可交易钻</span><input type="checkbox" data-p="market.protectTradableGems" ${m.protectTradableGems ? 'checked' : ''}></label>
             <label class="chk"><span>自动卖圣物</span><input type="checkbox" data-p="market.autoSellRelic" ${m.autoSellRelic ? 'checked' : ''}></label>
+            <label class="chk"><span>自动清理过期圣物单</span><input type="checkbox" data-p="market.autoCleanRelicListings" ${m.autoCleanRelicListings !== false ? 'checked' : ''}></label>
           </div>
           ${cardsHtml}
           <details class="sub-fold">

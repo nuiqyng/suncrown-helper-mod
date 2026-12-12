@@ -22,7 +22,7 @@
       "world": "ISOLATED"
     }
   ],
-  "description": "烈日王城 (Suncrown) 本地自动化辅助 mod v0.0.2：产钻刷钻、自动/手动卖钻（每单>=1500 颗、留底 10 颗）、关自动抽卡、自动升级仅用绑定钻、浏览器内点更新（nuiqyng/suncrown-helper-mod）。",
+  "description": "烈日王城 (Suncrown) 本地自动化辅助 mod v0.0.3：产钻刷钻、自动挂单提速+实时地板定价（每单>=1500 颗、留底 10 颗）、过期圣物单自动清理、关自动抽卡、自动升级仅用绑定钻、浏览器内点更新（nuiqyng/suncrown-helper-mod）。",
   "host_permissions": [
     "https://suncrown.tapegame.org/*",
     "https://raw.githubusercontent.com/nuiqyng/suncrown-helper-mod/*",
@@ -41,5 +41,5 @@
     "scripting",
     "alarms"
   ],
-  "version": "0.0.2"
+  "version": "0.0.3"
 }
