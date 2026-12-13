@@ -1,5 +1,5 @@
 'use strict';
-globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sellToken（USDT 默认/BEM，面板市场页切换），浏览器内点更新从 nuiqyng/suncrown-helper-mod 拉取
+globalThis.__SC_EXT_VERSION__ = "0.0.5"; // mod v0.0.5 大改：融合引擎（低图刷钻+绑定钻升级并行）/求购单直卖/打金补大怪/调度夜里优化/防封抖动休息，浏览器内点更新从 nuiqyng/suncrown-helper-mod 拉取
 // === formulas.js ===
 /**
  * Suncrown (烈日王城) 精确游戏数值公式与常量表
@@ -1618,6 +1618,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
     gemNodes = [],
     workerNodes = null,
     heroSpeed = F.HERO_BASE_SPEED,
+    heroHaste = false,
     mineSecPerGem = 1.6,
     canCycleNow = false,
     cycleOverheadSec = 4.0,
@@ -1714,13 +1715,13 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
     }
 
     let shouldAbortToCycle = false;
-    if (canCycleNow && n <= 2) {
+    if (canCycleNow && n <= 3) { // mod v0.0.5：剪枝覆盖剩余 <=3 颗（原 <=2）
       const returnNowSec = dist2D(hero.x, hero.z, campGate.x, campGate.z) / speed + cycleOverheadSec;
       const marginalExtraSec = Math.max(1, bestTourDist / speed + bestCount * mineT + cycleOverheadSec - returnNowSec);
       const marginalRate = bestCount / marginalExtraSec;
       const freshMapRate = 7 / (270 / speed + 7 * mineT + cycleOverheadSec);
       // mod：孤钻剪枝更激进（0.68 -> 0.85、距离门槛 26m -> 22m），边际效率低于新图 85% 即放弃切图
-      if (marginalRate < freshMapRate * 0.85 && startDist[bestFirst] >= 22) {
+      if (marginalRate < freshMapRate * 0.80 && startDist[bestFirst] >= 22) { // mod v0.0.5：阈值 0.85->0.80
         shouldAbortToCycle = true;
       }
     }
@@ -1757,6 +1758,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
     preferTradableGems = false,
     workerNodes = null,
     heroSpeed = F.HERO_BASE_SPEED,
+    heroHaste = false,
     mineSecPerGem = 1.6,
     canCycleNow = false,
     needCoreRelics = false,
@@ -1921,7 +1923,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
       const gemCands = candidates.filter((c) => c.kind === 'gem');
       if (gemCands.length > 0) {
         let nearCrate = null;
-        let nearCrateD = 4.21;
+        let nearCrateD = heroHaste ? 0 : 4.21; // mod v0.0.5：haste 已激活不抢木箱
         for (const c of candidates) {
           if (c.kind !== 'crate') continue;
           const d = dist2D(hero.x, hero.z, c.x, c.z);
@@ -1938,16 +1940,21 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
         }
 
         // 3) 顺路金宝箱抓取：沙行靴(+40%移速)/磁石(1击秒钻)/风之羽(+50%攻速)未满 5 层前，22m 内顺手必开；满层后 11m 顺手摸溢出圣物卖钱
-        const chestGrabR = needCoreRelics ? 22.01 : 11.01;
+        const chestGrabR = needCoreRelics ? 22.01 : 7.01; // mod v0.0.5：满层后宝箱半径 11m->7m
+        // mod v0.0.5：宝箱抢占加方向判断，绕路 >14m 不抢
+        const nearestGem = gemCands.reduce((best, c) => {
+          const d = dist2D(hero.x, hero.z, c.x, c.z);
+          return !best || d < best.d ? { c, d } : best;
+        }, null);
         let nearChest = null;
         let nearChestD = chestGrabR;
         for (const c of candidates) {
           if (c.kind !== 'chest') continue;
           const d = dist2D(hero.x, hero.z, c.x, c.z);
-          if (d < nearChestD) {
-            nearChestD = d;
-            nearChest = c;
-          }
+          if (d >= nearChestD) continue;
+          if (nearestGem && d + dist2D(c.x, c.z, nearestGem.c.x, nearestGem.c.z) - nearestGem.d > 14) continue;
+          nearChestD = d;
+          nearChest = c;
         }
         if (nearChest) return nearChest;
 
@@ -2859,7 +2866,8 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
     allowGemHire = false,
     needCaravanFodder = false,
     presetMode = 'smart',
-    bossHuntMode = false
+    bossHuntMode = false,
+    bossHuntCombatReserve = 6
   } = {}) {
     const curSquad = Array.isArray(squad) ? squad : [];
     if (barracksLv <= 0 || curSquad.length >= squadCap) return null;
@@ -2895,8 +2903,8 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
     }
 
     // 2. 矿工配比（与营地精简逻辑共用 computeTargetWorkerCount，确保招兵与精简基准完全一致）：
-    const isGoldFarm = presetMode === 'goldfarm' && shelterLv >= 12;
-    const targetWorkers = computeTargetWorkerCount(shelterLv, squadCap, presetMode, bossHuntMode);
+    const isGoldFarm = (presetMode === 'goldfarm' || presetMode === 'fusion') && shelterLv >= 12; // mod v0.0.5：融合共用打金矿工/变现逻辑
+    const targetWorkers = computeTargetWorkerCount(shelterLv, squadCap, presetMode, bossHuntCombatReserve);
     if (workers < targetWorkers && canHire('worker')) {
       return { unitKey: 'worker', reason: 'miners_boost' };
     }
@@ -2972,8 +2980,10 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
 
   function computeTargetWorkerCount(shelterLv = 0, squadCap = 0, presetMode = 'smart', bossHuntMode = false) {
     const cap = Math.max(0, Math.floor(Number(squadCap) || 0));
-    if (presetMode === 'goldfarm' && shelterLv >= 12) {
-      return Math.max(6, cap - 4);
+    if ((presetMode === 'goldfarm' || presetMode === 'fusion') && shelterLv >= 12) {
+      // mod v0.0.5：保留战斗兵打大怪（默认 6，可调），其余人口给矿工；原版只留 4 兵打不了怪
+      const reserve = Math.max(4, Math.min(10, Number(bossHuntMode) > 0 ? Number(bossHuntMode) : 6));
+      return Math.max(6, cap - reserve);
     }
     if (bossHuntMode && shelterLv >= 18) {
       // 大怪刷钻流：10 名矿工稳产木石金 + 剩余全部人口给斧王/火法师拉满秒杀 DPS！
@@ -3031,6 +3041,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
     protectTradableGems = false,
     allowDismissExcessWorkers = false,
     bossMode = 'quest',
+    bossHuntCombatReserve = 6,
     autoUpgrade = false, // mod v0.0.1：全量自动升级开关（可动用可交易钻），默认关
     autoUpgradeBoundOnly = false // mod v0.0.2：仅绑定钻自动升级（配置默认开，调用方显式传入）
   } = {}) {
@@ -3082,7 +3093,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
     // 全模式远程武器防卡近战保护：
     //  - 打金阶段 Lv.18+ 硬锁老家与远程神兵，仓库/金矿满 Lv.5 停升；
     //  - 所有模式（含 🚀 升级与 💰 打金起号）手握远程武器时，若下一把是近战，仅在等级达标且资源够一口气连锻直达下一把远程时才放行，绝不退化卡死在近战！
-    const lockShelterForGoldFarm = Boolean(presetMode === 'goldfarm' && shelterLv >= F.MARKET_CFG.MIN_SELL_HOME_LV);
+    const lockShelterForGoldFarm = Boolean(presetMode === 'goldfarm' && shelterLv >= F.MARKET_CFG.MIN_SELL_HOME_LV); // 融合不锁级（绑定钻升级并行）
     // mod v0.0.2：仅绑定钻模式下，钻耗超过绑定钻的升级直接禁用（不参与材料预留），
     // 免得老家一级 400+ 钻付不起时把便宜的兵营/仓库/金矿升级一并饿死；付得起的照常升
     const upgGemCost = {
@@ -3167,12 +3178,12 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
     const missingSlots = Math.max(0, squadCap - curLen);
     const combatCount = (squad || []).filter((u) => u && u.t !== 'worker').length;
     const archerCount = (squad || []).filter((u) => u && u.t === 'archer').length;
-    const wantCaravanArcher = shelterLv >= 10 && barracksLv >= 2 && archerCount < 2 && missingSlots > 0 && (caravanEnabled || presetMode === 'goldfarm');
+    const wantCaravanArcher = shelterLv >= 10 && barracksLv >= 2 && archerCount < 2 && missingSlots > 0 && (caravanEnabled || presetMode === 'goldfarm' || presetMode === 'fusion');
     // 冲级防抢金币：按「战斗人口槽 (总上限-矿工)」计算战斗兵健康度 (>=65% 且 >=6 人)；健康时招兵仅可使用「高优升级预留后的剩余金币」，防止高价招兵把升老家/武器的金币吃光！
     const workerCountNow = (squad || []).filter((u) => u && u.t === 'worker').length;
-    const isGoldFarmMiners = presetMode === 'goldfarm' && shelterLv >= 12;
-    const isBossHuntMode = Boolean(bossMode === 'hunt' && presetMode === 'smart');
-    const targetWorkersNow = computeTargetWorkerCount(shelterLv, squadCap, presetMode, isBossHuntMode);
+    const isGoldFarmMiners = (presetMode === 'goldfarm' || presetMode === 'fusion') && shelterLv >= 12;
+    const isBossHuntMode = Boolean(bossMode === 'hunt'); // mod v0.0.5：打金/融合 hunt 同样保留战斗兵
+    const targetWorkersNow = computeTargetWorkerCount(shelterLv, squadCap, presetMode, bossHuntCombatReserve);
     const needEssentialWorkers = workerCountNow < targetWorkersNow;
     const excessWorkers =
       allowDismissExcessWorkers && presetMode === 'smart' && workerCountNow > targetWorkersNow
@@ -3254,7 +3265,8 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
             allowGemHire: campCfg.allowGemHire !== false,
             needCaravanFodder: wantCaravanArcher,
             presetMode,
-            bossHuntMode: isBossHuntMode
+            bossHuntMode: isBossHuntMode,
+            bossHuntCombatReserve
           })
         : null;
     if (allowWorkerGemOverride && hirePlan && hirePlan.unitKey !== 'worker' && !F.canAfford(spendInv, F.unitHireCost(hirePlan.unitKey, recruitLv) || {})) {
@@ -3901,6 +3913,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
     power = 0,
     minLv = null,
     minuteOfHour = 0,
+    quotaUsed = null, // mod v0.0.5：本小时已打场次
     failedIds = null,
     claimedIds = null,
     nowMs = Date.now()
@@ -3921,7 +3934,9 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
         : 1;
     const min = Math.max(0, Math.min(59, Math.floor(Number(minuteOfHour) || 0)));
     // 高吞吐配额节奏：始终优先 Lv.10→9→8→7，无高阶空闲时 0~14 分补 Lv.6(+12钻/2s)、15~44 分补 Lv.5(+10钻/1s)、45~59 分补 Lv.4(+8钻/1s) 吃满 40次/h！
-    const effectiveMinLv = min >= 45 ? Math.max(1, baseMinLv - 2) : min >= 15 ? Math.max(1, baseMinLv - 1) : baseMinLv;
+    const quotaLag = quotaUsed != null ? (min / 60) * 40 - Number(quotaUsed) : 0; // mod v0.0.5：配额落后提前降门槛
+    const effectiveMinLv =
+      min >= 45 || quotaLag > 8 ? Math.max(1, baseMinLv - 2) : min >= 15 || quotaLag > 4 ? Math.max(1, baseMinLv - 1) : baseMinLv;
     const claimedSet = claimedIds ? new Set(Array.from(claimedIds, (x) => String(x))) : null;
 
     const alive = (bosses || []).filter((b) => {
@@ -4278,6 +4293,26 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
   }
 
   // mod v0.0.3：过期圣物垃圾单清理规划——只撤挂满 24h 未成交的圣物单，每轮最多 5 单，最老的先撤
+  /**
+   * mod v0.0.5 求购单直卖决策：从钻求购单中挑单价最高且 >= 地板价×(1+premium%) 的一单，
+   * 成交量 = min(求购剩余量, 可交易-留底)；量太小（<500）不值得占用操作则跳过。
+   * bids 已归一化：{id, unit（十进制单价）, qty（剩余量）, token}
+   */
+  function planBidSale({ bids = [], token = 'USDT', floorUnit = 0, tradable = 0, reserveGems = 10, premiumPct = 0, minQty = 500 } = {}) {
+    const avail = Math.max(0, Math.floor(Number(tradable) || 0) - Math.max(0, Number(reserveGems) || 0));
+    if (avail < minQty) return { shouldSell: false, reason: 'insufficient' };
+    const minUnit = Math.max(0, Number(floorUnit) || 0) * (1 + Math.max(0, Number(premiumPct) || 0) / 100);
+    const cands = (bids || [])
+      .filter((b) => b && b.id != null && (b.token || token) === token && Number(b.unit) > 0 && Number(b.qty) > 0)
+      .filter((b) => minUnit <= 0 || Number(b.unit) >= minUnit)
+      .sort((a, b) => Number(b.unit) - Number(a.unit));
+    if (!cands.length) return { shouldSell: false, reason: 'no_bid_above_floor', minUnit };
+    const best = cands[0];
+    const qty = Math.min(Math.floor(Number(best.qty)), avail);
+    if (qty < minQty) return { shouldSell: false, reason: 'bid_too_small', minUnit };
+    return { shouldSell: true, bidId: best.id, unit: Number(best.unit), qty, token, estTotalDec: Number(best.unit) * qty };
+  }
+
   function planRelicCleanup({ listings = [], nowMs = Date.now(), maxAgeMs = 86400000, maxCancel = 5, firstSeenById = {} } = {}) {
     const out = [];
     for (const li of listings || []) {
@@ -5100,6 +5135,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
     computeGemUnitPrice,
     needsManualPriceConfirm,
     planRelicCleanup,
+    planBidSale,
     planAutoGemListing,
     planAutoRelicListing,
     evaluateSellableCards,
@@ -5138,9 +5174,9 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
   'use strict';
 
   const DEFAULT_CONFIG = {
-    version: 47, // mod v0.0.4：升版触发一次预设重应用（挂单币种开关 sellToken 默认 USDT 生效，预设不再强制冲掉用户币种选择）
+    version: 48, // mod v0.0.5：融合模式+打金补大怪+防封默认生效，升版触发一次预设重应用（保留 sellToken 等用户选择）
     enabled: false,
-    presetMode: 'goldfarm', // 双模式精简架构：'smart' (🚀 升级) | 'goldfarm' (💰 打金，含 Lv.0-17 护钻起号 -> Lv.18+ 自动变现)
+    presetMode: 'fusion', // mod v0.0.5 三模式：'fusion' (⚡ 融合：低图刷钻+绑定钻升级并行，默认) | 'smart' (🚀 升级) | 'goldfarm' (💰 打金锁级)
     autoUpgrade: false, // mod v0.0.1：全量自动升级开关（可动用可交易钻），默认关
     autoUpgradeBoundOnly: true, // mod v0.0.2：仅绑定钻自动升级默认开——绑定钻够付钻耗才升老家/建筑/武器/兵营，可交易钻不动
     // 采集设置
@@ -5204,7 +5240,9 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
       bossLevelOffset: 0,
       bossHuntMinLv: 0, // 0=按老家等级自动(Lv.32+默认Lv.7+)；可手动指定 1~10
       alliancePolicy: 'join_or_create', // 'join_or_create' | 'join' | 'create' | 'off'
-      autoWorldBoss: false, // 默认关闭：避免世界首领反复打断主线/清据点与刷钻（需要摸奖时可在设置中手动开启）
+      autoWorldBoss: true, // mod v0.0.5：默认开（轮询 30s），世界首领奖励钻不放弃
+      bossHuntInGoldfarm: true, // mod v0.0.5：打金/融合模式也开大怪 hunt（原版强制关，40 场/时配额全放弃）；关掉则回原版行为
+      bossHuntCombatReserve: 6, // mod v0.0.5：打金/融合保留战斗兵数（其余人口给矿工），可调 4~10
       autoGemOasis: true, // 自动派闲置矿工/兵占领空闲极品矿绿洲
       autoRobCaravan: true, // 每日免费 3 次自动截敌方商队白抢 40% 金币+可交易钻
       raidEnabled: false,
@@ -5235,14 +5273,25 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
       token: 'USDT', // mod v0.0.4：sellToken 的镜像字段（兼容旧逻辑），始终与 sellToken 同步；'USDT' | 'BEM'
       priceMode: 'follow_market', // 'follow_market' | 'fixed'
       undercutPct: 0, // 跟全服真实深度价压低百分比 (默认 0% 平价排队，杜绝多号/朋友间互相砸盘卷地板)
-      floorUnitPrice: 0.00025, // mod v0.0.3：仅作参考显示，自动定价改实时贴地板（硬下限 USDT 0.00005/颗）
+      floorUnitPrice: 0.0002, // mod v0.0.5：保底价默认 0.0002（原版 0.0004 高于市价卖不掉）；自动定价实时贴地板，此值仅作求购单/手动参考下限
+      autoSellToBids: false, // mod v0.0.5：自动卖给求购单（实验开关，接口确认前默认关）
+      bidMinPremiumPct: 0, // mod v0.0.5：求购单成交价须 >= 地板价×(1+此%/100)
       fixedUnitPrice: 0.0009, // 固定单价模式或全服无参考价时的单价
       reserveGems: 10, // mod v0.0.1：留底可交易钻石固定 10 颗（不卖）
-      batchQty: 1500, // mod 硬性要求：每单挂卖 1500~2000 颗，溢出累计满 1500 才挂
+      batchQty: 2000, // mod v0.0.5：默认每单 2000 颗（1500~2000，防封参数差异化会在此基础上按号偏移）
       maxListings: 10, // 最多同时在售挂单数（服务端硬上限 30）
       relicPolicy: 'overflow5', // 'overflow5' | 'non_core' | 'all_spare'
       floorRelicPrice: 0.15, // 每层圣物保底总价（0.15 BEM ≈ $1.05）
       cooldownMs: 15000 // mod v0.0.3：挂单冷却 15s（原 60s+jitter），溢出满 1500 快速补满 3 槽
+    },
+    // mod v0.0.5 防封：行为抖动/错峰休息/参数差异化（默认开、强度保守）
+    antiBan: {
+      enabled: true, // 总开关：操作间隔随机抖动
+      restEnabled: true, // 错峰休息开关
+      restEveryMin: 180, // 约每 N 分钟休息一次（实际 ±30% 随机）
+      restMin: 8, // 每次休息约 N 分钟（实际 ±50% 随机）
+      paramJitter: true, // 挂单批量/冷却按号随机偏移（种子存 seed，逐号不同）
+      seed: 0 // 0=首次运行自动生成并持久化
     },
     // 界面状态
     ui: {
@@ -5316,7 +5365,12 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
       if (merged.market.sellToken !== 'BEM') merged.market.sellToken = 'USDT';
       merged.market.token = merged.market.sellToken;
     }
-    if (saved && (merged.presetMode === 'smart' || merged.presetMode === 'goldfarm') && oldVer < defaults.version) {
+    // mod v0.0.5：旧默认保底价 0.0004 高于市价卖不掉、批量 300 太小，升版自动校准（用户自定义的其它值不动）
+    if (oldVer > 0 && oldVer < 48 && merged.market) {
+      if (Number(merged.market.floorUnitPrice) === 0.0004) merged.market.floorUnitPrice = 0.0002;
+      if (Number(merged.market.batchQty) > 0 && Number(merged.market.batchQty) < 1500) merged.market.batchQty = 2000;
+    }
+    if (saved && (merged.presetMode === 'smart' || merged.presetMode === 'goldfarm' || merged.presetMode === 'fusion') && oldVer < defaults.version) {
       applyPresetToConfig(merged, merged.presetMode);
       merged.version = defaults.version;
     } else if (oldVer < defaults.version) {
@@ -5326,11 +5380,11 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
   }
 
   function applyPresetToConfig(cfg, presetMode) {
-    const mode = presetMode === 'auto' ? 'goldfarm' : presetMode === 'assist' ? 'smart' : presetMode === 'smart' ? 'smart' : 'goldfarm';
+    const mode = presetMode === 'auto' ? 'goldfarm' : presetMode === 'assist' ? 'smart' : presetMode === 'smart' ? 'smart' : presetMode === 'fusion' ? 'fusion' : 'goldfarm'; // mod v0.0.5：新增 fusion
     cfg.presetMode = mode;
 
     // 公共基础效率开关（双模式共用）
-    cfg.gather.autoClearPosts = true;
+    cfg.gather.autoClearPosts = mode === 'smart'; // mod v0.0.5：打金/融合不清据点（据点打断串钻，收益不抵）
     cfg.gather.safePostRadius = 22.5;
     cfg.chapterSwitch.seamlessMode = true;
     cfg.chapterSwitch.autoSelectMaps = true;
@@ -5354,7 +5408,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
     cfg.claims.autoVip = true;
     cfg.claims.autoWeekly = true;
     cfg.claims.autoAllyGifts = true;
-    cfg.world.autoWorldBoss = false;
+    cfg.world.autoWorldBoss = true; // mod v0.0.5：世界首领默认开
     if (!cfg.world.alliancePolicy) cfg.world.alliancePolicy = 'join_or_create';
     cfg.world.autoGemOasis = true;
     cfg.world.autoRobCaravan = true;
@@ -5386,10 +5440,10 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
         cfg.market.protectTradableGems = false;
       }
     } else {
-      // 💰 打金模式：Lv.0-17 自动护钻速冲起号（起号期自动放行主线大怪/联盟/攻城打通戈壁），达 Lv.18+ 自动锁级刷钻 + 全动态 USDT 市场变现
-      cfg.gather.hungerThreshold = Math.max(32, Number(cfg.gather.hungerThreshold) || 32);
+      // 💰 打金 / ⚡ 融合：低图双图串钻引擎；融合不锁级、绑定钻升级并行（见 resolveRuntimeEffectiveMode）
+      cfg.gather.hungerThreshold = 28; // mod v0.0.5：饥饿阈值 32->28（移速惩罚线 food<30，别提前中断 TSP）
       cfg.chapterSwitch.harvestCycle = true;
-      cfg.world.bossMode = 'off';
+      cfg.world.bossMode = cfg.world.bossHuntInGoldfarm === false ? 'off' : 'hunt'; // mod v0.0.5：打金补大怪（可关）
       if (cfg.market) {
         cfg.market.dynamicAuto = true;
         cfg.market.sellToken = cfg.market.sellToken === 'BEM' ? 'BEM' : 'USDT'; // mod v0.0.4：预设尊重用户挂单币种，默认 USDT
@@ -6545,7 +6599,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
     };
     window.__SC_SET_PRESET__ = (mode) => {
       const normalized = mode === 'auto' ? 'goldfarm' : mode === 'assist' ? 'smart' : mode;
-      if (!['smart', 'goldfarm'].includes(normalized)) return false;
+      if (!['smart', 'goldfarm', 'fusion'].includes(normalized)) return false;
       applyPresetToConfig(runtime.config, normalized);
       runtime.autoPhaseTag = null;
       persistConfig();
@@ -6569,11 +6623,57 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
       return true;
     }
 
+    // mod v0.0.5 防封：逐号种子参数差异化 + 操作抖动 + 错峰休息
+    function antiBanSeed() {
+      const ab = runtime.config.antiBan || (runtime.config.antiBan = { ...DEFAULT_CONFIG.antiBan });
+      if (!ab.seed) {
+        ab.seed = Math.floor(Math.random() * 1e9) + 1;
+        persistConfig();
+      }
+      return ab.seed;
+    }
+    function seededRand(salt) {
+      let h = antiBanSeed() ^ (salt * 2654435761);
+      h = Math.imul(h ^ (h >>> 15), 2246822519);
+      h ^= h >>> 13;
+      return ((h >>> 0) % 10000) / 10000;
+    }
+    function antiBanJitterMs(baseMs, spread = 0.4) {
+      if (runtime.config.antiBan?.enabled === false) return baseMs;
+      return Math.round(baseMs * (1 - spread / 2 + Math.random() * spread));
+    }
+    function antiBanRestGate(g, now) {
+      const ab = runtime.config.antiBan;
+      if (!ab || ab.enabled === false || ab.restEnabled === false) return false;
+      if (!runtime.nextRestAt) {
+        const every = Math.max(30, Number(ab.restEveryMin) || 180) * 60000;
+        runtime.nextRestAt = now + every * (0.7 + seededRand(7) * 0.6);
+        return false;
+      }
+      if (now < runtime.nextRestAt) return false;
+      if (!runtime.restUntil) {
+        if (g.phase !== 'day' || !g.inCamp) return false; // 只在白天营内开始休息，不打断夜防/野外
+        const restMs = Math.max(1, Number(ab.restMin) || 8) * 60000 * (0.5 + Math.random());
+        runtime.restUntil = now + restMs;
+        addLog(`🛌 错峰休息 ${Math.round(restMs / 60000)} 分钟（防封，可在设置关闭）`);
+      }
+      if (now < runtime.restUntil) {
+        runtime.actionText = `错峰休息中（剩 ${Math.ceil((runtime.restUntil - now) / 60000)} 分钟）`;
+        releaseAllBotKeys();
+        return true;
+      }
+      runtime.restUntil = 0;
+      const every = Math.max(30, Number(ab.restEveryMin) || 180) * 60000;
+      runtime.nextRestAt = now + every * (0.7 + Math.random() * 0.6);
+      addLog('🛌 休息结束，继续刷钻');
+      return false;
+    }
+
     function tryEconCall(actionKey, cooldownMs, fn, label) {
       const now = Date.now();
       if (!canNetworkAction()) return false;
       if (refs.hud?.claiming) return false;
-      const minGap = actionKey === 'repair' ? 850 : 750;
+      const minGap = antiBanJitterMs(actionKey === 'repair' ? 850 : 750, 0.5); // mod v0.0.5：操作间隔抖动
       if (now - runtime.lastEconAt < minGap) return false;
       if (actionKey !== 'repair' && now - runtime.lastClaimAt < 1000) return false;
       if (now < (runtime.econCooldowns[actionKey] || 0)) return false;
@@ -7040,6 +7140,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
           if (huntReady && assignedBoss && now - (assignedBoss.assignedAt || 0) <= 6000 && typeof world.onBossFight === 'function') {
             window.__SC_ASSIGNED_BOSS__ = null;
             runtime.lastBossFightAt = now;
+            runtime.bossQuotaUsed = (runtime.bossQuotaUsed || 0) + 1;
             runtime.lastHuntBossLv = assignedBoss.lv;
             runtime.lastHuntBossId = assignedBoss.id;
             const hpPct = assignedBoss.max > 0 ? Math.round((assignedBoss.hp / assignedBoss.max) * 100) : 100;
@@ -7071,6 +7172,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
               power: livePower,
               minLv: Number(wCfg.bossHuntMinLv) > 0 ? Number(wCfg.bossHuntMinLv) : null,
               minuteOfHour: new Date(now).getMinutes(),
+              quotaUsed: (() => { const h = new Date(now).getHours(); if (runtime.bossQuotaHour !== h) { runtime.bossQuotaHour = h; runtime.bossQuotaUsed = 0; } return runtime.bossQuotaUsed || 0; })(),
               failedIds: runtime.failedBossUntil,
               claimedIds: runtime.bossBrokerClaimedIds,
               nowMs: now
@@ -7092,6 +7194,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
                     return;
                   }
                   runtime.lastBossFightAt = Date.now();
+                  runtime.bossQuotaUsed = (runtime.bossQuotaUsed || 0) + 1;
                   runtime.lastHuntBossLv = boss.lv;
                   runtime.lastHuntBossId = boss.id;
                   const hpPct = boss.max > 0 ? Math.round((boss.hp / boss.max) * 100) : 100;
@@ -7546,13 +7649,21 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
       }
       const mCfg = runtime.config.market || DEFAULT_CONFIG.market;
       const isSmartSurplus = runtime.config.presetMode === 'smart' && Boolean(mCfg.dynamicAuto);
+      // mod v0.0.5 参数差异化：批量按号种子偏移 -200~0（仍在 1500~2000）、冷却 ±25%，多号不再同参
+      const abJitter = runtime.config.antiBan?.paramJitter !== false && runtime.config.antiBan?.enabled !== false;
+      const jitteredBatch = abJitter
+        ? Math.max(1500, Math.min(2000, Math.floor((Number(mCfg.batchQty) || 2000) - seededRand(11) * 200)))
+        : mCfg.batchQty;
+      const jitteredCooldown = abJitter ? Math.round((Number(mCfg.cooldownMs) || 15000) * (0.85 + seededRand(13) * 0.4)) : mCfg.cooldownMs;
       const effectiveMarketCfg = isSmartSurplus
         ? {
             ...mCfg,
+            batchQty: jitteredBatch,
+            cooldownMs: jitteredCooldown,
             reserveGems: 10, // mod v0.0.1：留底固定 10 颗
             maxListings: Math.max(1, Math.min(Number(mCfg.maxListings) || 3, 3)) // mod：smart 同时最多 3 单（原硬钳 1 单）
           }
-        : { ...mCfg, reserveGems: 10 };
+        : { ...mCfg, batchQty: jitteredBatch, cooldownMs: jitteredCooldown, reserveGems: 10 };
       if (snap.listings.length >= 30) {
         // mod：服务端总挂单上限 30，圣物/卡单占满时钻单挂不出去，提示清理
         if (manual) addLog('总挂单已达 30 单上限，请先撤掉部分圣物/卡挂单再卖钻');
@@ -7849,11 +7960,61 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
       return cancelled > 0;
     }
 
+    async function executeBidSale(g) {
+      const net = refs.market?.net || refs.net;
+      const mCfg = runtime.config.market || DEFAULT_CONFIG.market;
+      if (!net || typeof net.api !== 'function' || runtime.marketBusy) return false;
+      const tok = mCfg.sellToken === 'BEM' ? 'BEM' : 'USDT';
+      let res;
+      try {
+        res = await net.api('/market/bids?kind=gem&sort=price_desc&page=0');
+      } catch {
+        runtime.bidFailUntil = Date.now() + 120000;
+        return false;
+      }
+      const bids = (Array.isArray(res?.list) ? res.list : [])
+        .filter((b) => b && b.kind === 'gem' && b.status === 'open' && !b.mine)
+        .map((b) => ({
+          id: b.id,
+          token: b.token,
+          qty: Math.floor(Number(b.left) || 0),
+          // unit 为每 100 颗价：USDT 美分 -> 美元/颗；BEM 1e-8 -> BEM/颗
+          unit: b.token === 'BEM' ? Number(b.unit) / 1e8 / 100 : Number(b.unit) / 100 / 100
+        }));
+      if (!bids.length) return false;
+      const gemSplit = P.computeTradableGems(g.inv?.gem || 0, g.gemBound || 0);
+      const floorUnit = Number(runtime.marketSnapshot?.orderBook?.gemLowestUnit) || 0;
+      const plan = P.planBidSale({
+        bids,
+        token: tok,
+        floorUnit,
+        tradable: gemSplit.tradable,
+        reserveGems: 10,
+        premiumPct: Number(mCfg.bidMinPremiumPct) || 0
+      });
+      if (!plan.shouldSell) return false;
+      const n = Math.floor(plan.qty / 100) * 100; // 服务端要求 100 倍数
+      if (n < 500) return false;
+      runtime.marketBusy = true;
+      try {
+        const fill = await net.api('/market/bid/fill', { method: 'POST', body: { id: plan.bidId, n } });
+        addLog(`🤝 卖给求购单 ${n} 颗 @ ${P.formatUnitPrice(plan.unit)} ${tok}/颗（地板 ${floorUnit ? P.formatUnitPrice(floorUnit) : '--'}，到手 ${fill?.got ?? '?'}${fill?.later ? '，异步处理中' : ''}）`);
+        return true;
+      } catch (err) {
+        const msg = err?.message || '';
+        addLog(`求购单成交失败：${msg || 'err'}（退避 2 分钟）`);
+        runtime.bidFailUntil = Date.now() + 120000;
+        return false;
+      } finally {
+        runtime.marketBusy = false;
+      }
+    }
+
     function tryMarketMaintenance(g, now) {
       const mCfg = runtime.config.market;
       if (!mCfg || g.arena || g.down || !canNetworkAction() || runtime.marketBusy) return;
       const uiOnMarketTab = Boolean(runtime.config.ui?.showAdvanced && runtime.config.ui?.advTab === 'market');
-      const isGoldfarmLv18 = runtime.config.presetMode === 'goldfarm' && (g.shelter?.lv || 0) >= F.MARKET_CFG.MIN_SELL_HOME_LV;
+      const isGoldfarmLv18 = (runtime.config.presetMode === 'goldfarm' || runtime.config.presetMode === 'fusion') && (g.shelter?.lv || 0) >= F.MARKET_CFG.MIN_SELL_HOME_LV;
       const isAutoLv18 = (isGoldfarmLv18 || Boolean(mCfg.dynamicAuto)) && (g.shelter?.lv || 0) >= F.MARKET_CFG.MIN_SELL_HOME_LV;
       const autoOn = Boolean(isAutoLv18 || mCfg.autoSellGem || mCfg.autoSellRelic || mCfg.autoSellCard || mCfg.autoGacha20 || mCfg.autoReprice || mCfg.autoCleanRelicListings);
       if (!autoOn && !uiOnMarketTab) return;
@@ -7907,6 +8068,17 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
       if (!gemOverflow && mCfg.autoCleanRelicListings !== false && runtime.marketSnapshot?.listings?.length && now - (runtime.lastRelicCleanupAt || 0) >= 600000) {
         runtime.lastRelicCleanupAt = now;
         executeRelicCleanup().then((ok) => {
+          if (ok) refreshMarketSnapshot(true).then(() => uiOnMarketTab && renderShell());
+        });
+        return;
+      }
+
+      // mod v0.0.5 卖给求购单（实验开关默认关）：轮询钻求购单，价 >= 地板价直接成交绕过持有期
+      // 接口已实证：GET /market/bids?kind=gem&sort=price_desc（unit=每100颗价，USDT美分/BEM 1e-8，left=剩余量）
+      // 成交 POST /market/bid/fill {id,n}（n 须 100 倍数）静态确认未实测，故默认关、单飞、失败退避
+      if (mCfg.autoSellToBids === true && !gemOverflow && now - (runtime.lastBidPollAt || 0) >= antiBanJitterMs(60000, 0.5) && now >= (runtime.bidFailUntil || 0)) {
+        runtime.lastBidPollAt = now;
+        executeBidSale(g).then((ok) => {
           if (ok) refreshMarketSnapshot(true).then(() => uiOnMarketTab && renderShell());
         });
         return;
@@ -8032,7 +8204,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
       if (g.phase !== 'day' || g.left < 18) return;
 
       // 2) 世界首领 (wboss)：刷新且今日有次数时自动参战摸伤害，白嫖可交易极品矿 + 排名永久圣物
-      if (wCfg.autoWorldBoss === true && now - runtime.lastWorldBossPollAt > 120000 && now - runtime.lastWorldBossFightAt > 90000) {
+      if (wCfg.autoWorldBoss === true && now - runtime.lastWorldBossPollAt > 30000 && now - runtime.lastWorldBossFightAt > 90000) { // mod v0.0.5：世界首领轮询 120s->30s
         runtime.lastWorldBossPollAt = now;
         try {
           const wbRes = await net.api('/world/wboss');
@@ -8300,6 +8472,22 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
 
     function resolveRuntimeEffectiveMode(g) {
       const cfg = runtime.config;
+      if (cfg.presetMode === 'fusion') {
+        // mod v0.0.5 融合引擎：Lv.18+ 且双图解锁后锁低图刷钻+绑定钻升级并行；未达标按 smart 起号
+        const lv = g?.shelter?.lv || 0;
+        const unlocked = P.resolveDefaultDayNightChapters({ shelterLv: lv, questMain: g?.questMain || 0, currentCh: g?.ch || 0, profitOptimal: true }).unlockedCount;
+        if (lv >= F.MARKET_CFG.MIN_SELL_HOME_LV && unlocked >= 2) {
+          if (runtime.autoPhaseTag !== 'fusion') {
+            runtime.autoPhaseTag = 'fusion';
+            cfg.chapterSwitch.harvestCycle = true;
+            if (cfg.world.bossHuntInGoldfarm !== false) cfg.world.bossMode = 'hunt';
+            addLog(`⚡ 融合模式成型 (Lv.${lv}) → 低图双图刷钻 + 绑定钻升级并行 + 大怪 hunt`);
+          }
+          return 'fusion';
+        }
+        runtime.autoPhaseTag = 'fusion_prep';
+        return 'smart';
+      }
       if (cfg.presetMode !== 'goldfarm') {
         runtime.autoPhaseTag = 'smart';
         return 'smart';
@@ -8323,7 +8511,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
         runtime.autoPhaseTag = res.stageTag;
         if (res.effectiveMode === 'goldfarm') {
           cfg.chapterSwitch.harvestCycle = true;
-          cfg.world.bossMode = 'off';
+          if (cfg.world.bossHuntInGoldfarm !== false) cfg.world.bossMode = 'hunt'; // mod v0.0.5：毕业不再强制关大怪
           // 仅在刚从起号期 (goldfarm_prep) 达标毕业到打金期时自动打开全套变现开关；普通刷新/热更绝不覆盖用户手动关闭的开关
           if (prevTag === 'goldfarm_prep') {
             if (cfg.market) {
@@ -8357,7 +8545,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
         shelterLv: g.shelter?.lv || 0,
         questMain: g.questMain || 0,
         currentCh: g.ch || 0,
-        profitOptimal: effMode === 'goldfarm'
+        profitOptimal: effMode === 'goldfarm' || effMode === 'fusion' // mod v0.0.5：融合锁低图
       };
       const defaults = P.resolveDefaultDayNightChapters(ctx);
       const base = runtime.config.chapterSwitch.autoSelectMaps
@@ -8367,8 +8555,13 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
             nightCh: runtime.config.chapterSwitch.nightCh,
             unlockedCount: defaults.unlockedCount
           };
-      // 赚钱打金 (goldfarm) 模式严格锁低血双图 (沙漠⇄草地)，绝不被高血主线任务图拽回戈壁/城池！
-      if (effMode !== 'goldfarm' && questDir?.overrideDayCh != null && g.canTravel?.(questDir.overrideDayCh)) {
+      // mod v0.0.5 融合材料模式：升级材料缺口严重时临时切最高图采材料，补满自动回低图（runtime.fusionMatMode 由 tick 按 needWeights 置位）
+      if (effMode === 'fusion' && runtime.fusionMatMode) {
+        const hi = P.resolveDefaultDayNightChapters({ ...ctx, profitOptimal: false });
+        return { ...base, dayCh: hi.dayCh, nightCh: base.nightCh };
+      }
+      // 赚钱打金/融合严格锁低血双图 (沙漠⇄草地)，绝不被高血主线任务图拽回戈壁/城池！
+      if (effMode === 'smart' && questDir?.overrideDayCh != null && g.canTravel?.(questDir.overrideDayCh)) {
         return { ...base, dayCh: questDir.overrideDayCh };
       }
       return base;
@@ -8764,6 +8957,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
         protectTradableGems: Boolean(cfg.market?.protectTradableGems),
         allowDismissExcessWorkers: cfg.presetMode === 'smart',
         bossMode: cfg.world?.bossMode || 'quest',
+        bossHuntCombatReserve: cfg.world?.bossHuntCombatReserve ?? 6,
         autoUpgrade: cfg.autoUpgrade === true, // mod v0.0.1：全量自动升级（可动用可交易钻）
         autoUpgradeBoundOnly: cfg.autoUpgradeBoundOnly !== false // mod v0.0.2：仅绑定钻自动升级，缺省开
       });
@@ -8887,7 +9081,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
         dispatchFarthestCaravan(g, false);
       }
       const effectiveQuestDir =
-        effectiveMode === 'goldfarm'
+        effectiveMode === 'goldfarm' || effectiveMode === 'fusion'
           ? { ...questDir, wantBoss: false, wantAttack: false, wantAlly: false, wantKing: false, overrideDayCh: null }
           : questDir;
       const hasPendingSiege =
@@ -8908,13 +9102,15 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
       }
       tryMarketMaintenance(g, now);
       tryWorldEconomyTasks(g, now);
+      if (antiBanRestGate(g, now)) return; // mod v0.0.5：错峰休息（市场维护照常，停采集）
 
       // 营地一站式办完再出门：切图后或刚回营时，只要还有待办（派矿工/升建筑/锻造/招满兵/上精英）且无破墙危机，原地等网络空闲全部办完再出南门！
       if (g.inCamp && campErrands.hasAny && !g.garrison && !(g.phase === 'night' && !trans.nightGatherAllowed)) {
         const campUnderDirectAttack = (g.enemies || []).some((e) => e && (e.hp == null || e.hp > 0) && Math.hypot(e.x, e.z) < F.CAMP_R + 1.2);
         if (!campUnderDirectAttack) {
           if (!runtime.campErrandWaitSince) runtime.campErrandWaitSince = now;
-          if (now - runtime.campErrandWaitSince < 5500) {
+          const errandWaitMs = effectiveMode === 'smart' ? 5500 : 2000; // mod v0.0.5：打金/融合营地待办只等 2s，非紧急不阻断出门刷钻
+          if (now - runtime.campErrandWaitSince < errandWaitMs) {
             runtime.actionText = `营地办理：${campErrands.reasons.slice(0, 2).join(' · ')}`;
             releaseAllBotKeys();
             return;
@@ -9007,7 +9203,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
       // 评估低血回营休养与饱食度防饿死策略（白天残血 <38% 先回营回血到 72%，避免反复倒下）
       const heroFood = g.hero?.food ?? 100;
       if (heroFood <= cfg.gather.hungerThreshold) runtime.eatingEmergency = true;
-      else if (heroFood >= Math.max(50, cfg.gather.hungerThreshold + 16)) runtime.eatingEmergency = false;
+      else if (heroFood >= Math.max(40, cfg.gather.hungerThreshold + 12)) runtime.eatingEmergency = false; // mod v0.0.5：吃到 40 解除（原 50）
 
       if (g.phase === 'day' && heroHpPct <= 0.38 && heroFood >= 30) runtime.healingRetreat = true;
       else if (g.phase === 'day' && heroHpPct <= 0.22) runtime.healingRetreat = true;
@@ -9152,7 +9348,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
         runtime.outpostProbe = null;
       }
 
-      if (postEval.engage && nextPost) {
+      if (postEval.engage && nextPost && effectiveMode === 'smart') { // mod v0.0.5：打金/融合不打据点（打断串钻）
         const ttkTxt = postEval.metrics ? `~${Math.round(postEval.metrics.estTtkSec)}s` : '';
         runtime.actionText = `推进据点 #${(g.cleared?.[g.ch] || 0) + 1} (预估清场 ${ttkTxt})`;
         moveTowardsPoint(g, nextPost, { attack: true, allowObstacleSteer: true, unclearedPosts: [] });
@@ -9188,7 +9384,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
       const nightSafeForSweep =
         stageInfo.hasArrowTowers &&
         !nightBreached &&
-        (shelter.max <= 0 || shelter.hp >= shelter.max * 0.55);
+        (shelter.max <= 0 || shelter.hp >= shelter.max * 0.45); // mod v0.0.5：夜扫墙血门 55%->45%
 
       const unclearedPosts = P.getUnclearedPosts(g.posts || [], g.cleared?.[g.ch] || 0);
 
@@ -9208,6 +9404,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
         !g.inCamp &&
         !nearGarrisonFight &&
         campErrands.shouldReturnFromField &&
+        (effectiveMode === 'smart' || mustReturnImmediately) && // mod v0.0.5：打金/融合非紧急待办不野外拽人，切图回营时顺办
         !runtime.eatingEmergency &&
         now >= (runtime.campErrandReturnCdUntil || 0) &&
         (mustReturnImmediately || !finishingUnderfootNode) &&
@@ -9235,16 +9432,28 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
 
       // 双图高频刷钻/刷金宝箱重置循环 + 孤钻边际收益剪枝：
       // 打金模式：精确 TSP 串烧全部钻矿；若只剩 1~2 颗远角孤钻边际效率低于直接切图重刷 7 颗新钻，直接回营秒切！
-      const isGoldFarmCycle = effectiveMode === 'goldfarm';
+      const isGoldFarmCycle = effectiveMode === 'goldfarm' || effectiveMode === 'fusion'; // mod v0.0.5：融合跑打金串钻引擎
+      // mod v0.0.5 融合材料缺口判定：木/石/金任一权重 >0 且绑定钻够付升级钻耗（升级只差材料）时临时切高图采材料
+      if (effectiveMode === 'fusion') {
+        const matGap = Math.max(Number(needWeights?.wood) || 0, Number(needWeights?.stone) || 0, Number(needWeights?.gold) || 0);
+        const wasMat = Boolean(runtime.fusionMatMode);
+        runtime.fusionMatMode = matGap > 0.5;
+        if (runtime.fusionMatMode !== wasMat) {
+          addLog(runtime.fusionMatMode ? '⚡ 融合：升级材料缺口大，临时切高图采材料' : '⚡ 融合：材料补满，回低图刷钻');
+        }
+      } else {
+        runtime.fusionMatMode = false;
+      }
       // mod：smart 模式材料不缺（或升级正缺钻）时切钻优先——TSP 串钻矿 + 切图重置，
       // 材料缺口期保持原冲级采集逻辑，绝不拖慢升级
       const smartGemFirst = Boolean(
-        effectiveMode === 'smart' &&
+        (effectiveMode === 'fusion' && !runtime.fusionMatMode) ||
+        (effectiveMode === 'smart' &&
           needWeights &&
           (((Number(needWeights.wood) || 0) <= 0 &&
             (Number(needWeights.stone) || 0) <= 0 &&
             (Number(needWeights.gold) || 0) <= 0) ||
-            (Number(needWeights.gem) || 0) > 0)
+            (Number(needWeights.gem) || 0) > 0))
       );
       const minHvHarvested = isGoldFarmCycle ? 2 : 2;
       const cycleCooldownMs = isGoldFarmCycle ? 9000 : 12000; // mod：smart 切图冷却 55s -> 12s
@@ -9277,6 +9486,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
       );
 
       if (
+        (isGoldFarmCycle || smartGemFirst) && // mod v0.0.5：修 cyclePlan 不受门控退化，材料缺口期不强制切图
         cfg.chapterSwitch.harvestCycle &&
         cfg.chapterSwitch.seamlessMode &&
         !g.garrison &&
@@ -9305,7 +9515,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
           canTravelFn: (idx) => g.canTravel?.(idx)
         });
         let forcePruneCycle = false;
-        if (!cyclePlan.shouldCycle && canCycleNow && cyclePlan.remainingHighValue > 0 && cyclePlan.remainingHighValue <= 2) {
+        if (!cyclePlan.shouldCycle && canCycleNow && cyclePlan.remainingHighValue > 0 && cyclePlan.remainingHighValue <= 3) { // mod v0.0.5：剪枝扩展到 <=3 颗
           const safeAliveGems = (g.nodes || []).filter(
             (n) =>
               n &&
@@ -9320,7 +9530,9 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
             workerNodes,
             heroSpeed: liveHeroSpeed,
             mineSecPerGem,
-            canCycleNow: true
+            canCycleNow: true,
+            // mod v0.0.5：切图真实开销=剩余冷却+回营 travel 门控 5s+营地等待约 2s，不再写死 4s
+            cycleOverheadSec: Math.max(4, (cycleCooldownMs - (now - (runtime.lastHarvestCycleAt || 0))) / 1000) + 7
           });
           if (tourCheck.shouldAbortToCycle) {
             forcePruneCycle = true;
@@ -9377,14 +9589,15 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
         blacklist: runtime.nodeBlacklist,
         nowMs: now,
         phase: g.phase,
-        nightCollectRadius: g.phase === 'night' ? cfg.chapterSwitch.nightCollectRadius : null,
+        nightCollectRadius: g.phase === 'night' ? cfg.chapterSwitch.nightCollectRadius + (runtime.nightRadiusBoost || 0) : null, // mod v0.0.5：夜里半径清光逐级扩
         nightSweepHighValue: Boolean(cfg.chapterSwitch.nightSweepHighValue),
         nightSafeForSweep,
         needWeights,
         preferUpgradeMats: effectiveMode === 'smart',
-        preferTradableGems: effectiveMode === 'goldfarm' || smartGemFirst, // mod：smart 材料不缺/缺钻时钻优先 TSP
+        preferTradableGems: effectiveMode === 'goldfarm' || effectiveMode === 'fusion' || smartGemFirst, // mod v0.0.5：融合钻优先 TSP
         workerNodes,
         heroSpeed: liveHeroSpeed,
+        heroHaste: (g.hero?.hasteT || 0) > 0,
         mineSecPerGem,
         canCycleNow,
         needCoreRelics,
@@ -9449,6 +9662,11 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
       }
 
       if (!gatherNode) {
+        // mod v0.0.5：夜里近圈清光先扩半径再回营，不站等；白天重置
+        if (g.phase === 'night' && (runtime.nightRadiusBoost || 0) < 24) {
+          runtime.nightRadiusBoost = (runtime.nightRadiusBoost || 0) + 8;
+          return;
+        }
         if (!g.inCamp) {
           moveTowardsPoint(g, { x: 0, z: 2 });
         } else {
@@ -9456,6 +9674,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
         }
         return;
       }
+      if (g.phase === 'day') runtime.nightRadiusBoost = 0;
 
       const dNode = P.dist2D(g.hero.x, g.hero.z, gatherNode.x, gatherNode.z) - (gatherNode.r || 0.8);
       const reach = Number(g.weapon?.reach) || 2.1;
@@ -9835,7 +10054,14 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
             <label class="chk"><span>每日跑商队</span><input type="checkbox" data-p="caravan.enabled" ${c.caravan.enabled ? 'checked' : ''}></label>
             <label class="chk"><span>占极品绿洲</span><input type="checkbox" data-p="world.autoGemOasis" ${c.world.autoGemOasis !== false ? 'checked' : ''}></label>
             <label class="chk"><span>打世界首领</span><input type="checkbox" data-p="world.autoWorldBoss" ${c.world.autoWorldBoss === true ? 'checked' : ''}></label>
+            <label class="chk"><span>打金补大怪</span><input type="checkbox" data-p="world.bossHuntInGoldfarm" ${c.world.bossHuntInGoldfarm !== false ? 'checked' : ''}></label>
+            <label class="chk"><span>防封抖动</span><input type="checkbox" data-p="antiBan.enabled" ${c.antiBan?.enabled !== false ? 'checked' : ''}></label>
+            <label class="chk"><span>错峰休息</span><input type="checkbox" data-p="antiBan.restEnabled" ${c.antiBan?.restEnabled !== false ? 'checked' : ''}></label>
+            <label class="chk"><span>参数差异化</span><input type="checkbox" data-p="antiBan.paramJitter" ${c.antiBan?.paramJitter !== false ? 'checked' : ''}></label>
           </div>
+          <label class="fld"><span>休息间隔(分)</span><input type="number" min="30" max="720" data-p="antiBan.restEveryMin" value="${c.antiBan?.restEveryMin ?? 180}"></label>
+          <label class="fld"><span>休息时长(分)</span><input type="number" min="1" max="60" data-p="antiBan.restMin" value="${c.antiBan?.restMin ?? 8}"></label>
+          <label class="fld"><span>保留战斗兵</span><input type="number" min="4" max="10" data-p="world.bossHuntCombatReserve" value="${c.world.bossHuntCombatReserve ?? 6}"></label>
           <label class="fld"><span>大地图大怪</span>
             <select data-p="world.bossMode">
               <option value="off" ${c.world.bossMode === 'off' ? 'selected' : ''}>关闭</option>
@@ -9945,6 +10171,7 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
             <label class="chk"><span>保护可交易钻</span><input type="checkbox" data-p="market.protectTradableGems" ${m.protectTradableGems ? 'checked' : ''}></label>
             <label class="chk"><span>自动卖圣物</span><input type="checkbox" data-p="market.autoSellRelic" ${m.autoSellRelic ? 'checked' : ''}></label>
             <label class="chk"><span>自动清理过期圣物单</span><input type="checkbox" data-p="market.autoCleanRelicListings" ${m.autoCleanRelicListings !== false ? 'checked' : ''}></label>
+            <label class="chk"><span>卖给求购单(实验)</span><input type="checkbox" data-p="market.autoSellToBids" ${m.autoSellToBids === true ? 'checked' : ''}></label>
           </div>
           <label class="fld"><span>挂单币种（钻/圣物/卡）</span>
             <select data-p="market.sellToken" title="自动挂单、手动挂钻与改价的结算币种；切换后新单按该币种盘口贴地板定价，旧币种挂单不改价">
@@ -9977,11 +10204,15 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
       body.innerHTML = `
         <div class="mode-card">
           <div class="presets">
+            <button class="mode-btn ${c.presetMode === 'fusion' ? 'on-gold' : ''}" data-preset="fusion" title="融合模式（推荐）：低图双图刷钻+绑定钻升级并行+大怪 hunt，材料缺口临时切高图">
+              <span class="m-t">⚡ 融合刷钻</span>
+              <span class="m-s">刷钻 · 边升边卖</span>
+            </button>
             <button class="mode-btn ${c.presetMode === 'smart' ? 'on-smart' : ''}" data-preset="smart" title="全力冲级：不锁老家和武器，全速推主线开高阶新图，动态留底后溢余钻可自动卖 USDT（可在市场页随时关闭）">
               <span class="m-t">🚀 全力升级</span>
               <span class="m-s">冲级 · 推主线开图</span>
             </button>
-            <button class="mode-btn ${c.presetMode !== 'smart' ? 'on-gold' : ''}" data-preset="goldfarm" title="全自动打金：Lv.0-17 护钻速冲，达 Lv.18 自动锁级刷钻并挂单变现 USDT">
+            <button class="mode-btn ${c.presetMode === 'goldfarm' ? 'on-gold' : ''}" data-preset="goldfarm" title="全自动打金：Lv.0-17 护钻速冲，达 Lv.18 自动锁级刷钻并挂单变现 USDT">
               <span class="m-t">💰 自动打金</span>
               <span class="m-s">Lv.18 · 卖 USDT</span>
             </button>
@@ -10504,22 +10735,27 @@ globalThis.__SC_EXT_VERSION__ = "0.0.4"; // mod v0.0.4：挂单币种开关 sell
           recEl.innerHTML = `<span class="muted">💡 进入游戏后将实时展示当前模式策略</span>`;
         } else {
           const isGf = runtime.config.presetMode === 'goldfarm';
-          const isPrep = isGf && runtime.autoPhaseTag === 'goldfarm_prep';
-          const title = !isGf
+          const isFusion = runtime.config.presetMode === 'fusion';
+          const isPrep = (isGf && runtime.autoPhaseTag === 'goldfarm_prep') || (isFusion && runtime.autoPhaseTag === 'fusion_prep');
+          const title = isFusion
+            ? isPrep ? '⚡ 融合模式 · 起号冲刺 Lv.18' : '⚡ 融合模式 · 低图刷钻+升级并行'
+            : !isGf
             ? '🚀 升级模式 · 全力冲级'
             : isPrep
             ? '💰 打金模式 · 起号冲刺 Lv.18'
             : '💰 打金模式 · 全速刷钻卖 USDT';
-          const desc = !isGf
+          const desc = isFusion
+            ? isPrep ? '未满 Lv.18 先冲级，达标后自动转融合刷钻' : '沙漠⇄草地双图串钻 + 绑定钻升级 + 大怪 hunt，材料缺口临时切高图'
+            : !isGf
             ? '全图抢高阶大怪(40只/h) + 剩时间挖矿冲级 + 动态留足升级钻后溢余平价卖 USDT'
             : isPrep
             ? '未满 Lv.18 前全程保护可交易钻速冲，达标后自动锁级刷钻并挂单卖 USDT'
-            : '已锁 Lv.18 与远程武器，双图秒切刷钻 + 0% 平价防互卷自动变现 USDT';
+            : '双图秒切刷钻 + 大怪 hunt + 0% 平价防互卷自动变现 USDT';
           recEl.className = 'rec-box';
           recEl.innerHTML = `
             <div class="row-sb">
               <span style="font-weight:700;color:#ffe296;">${title}</span>
-              <span class="stage-badge ok">${isGf ? (isPrep ? '起号期' : '变现中') : '冲级中'}</span>
+              <span class="stage-badge ok">${isFusion ? (isPrep ? '起号期' : '融合中') : isGf ? (isPrep ? '起号期' : '变现中') : '冲级中'}</span>
             </div>
             <div class="rec-reason">${desc}</div>
           `;

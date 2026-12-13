@@ -22,7 +22,7 @@
       "world": "ISOLATED"
     }
   ],
-  "description": "烈日王城 (Suncrown) 本地自动化辅助 mod v0.0.4：挂单币种开关（USDT 默认/BEM，面板市场页逐号切换，自动挂+手动挂钻+改价跟随）、产钻刷钻、自动挂单提速+实时地板定价（每单>=1500 颗、留底 10 颗）、过期圣物单自动清理、关自动抽卡、自动升级仅用绑定钻、浏览器内点更新（nuiqyng/suncrown-helper-mod）。",
+  "description": "烈日王城 (Suncrown) 本地自动化辅助 mod v0.0.5 大改：融合引擎（低图双图刷钻+绑定钻升级并行）、打金补大怪 hunt、卖给求购单（实验开关）、调度/夜里优化、防封抖动+错峰休息+参数差异化、挂单币种开关、实时地板定价、过期圣物清理、关自动抽卡、浏览器内点更新（nuiqyng/suncrown-helper-mod）。",
   "host_permissions": [
     "https://suncrown.tapegame.org/*",
     "https://raw.githubusercontent.com/nuiqyng/suncrown-helper-mod/*",
@@ -41,5 +41,5 @@
     "scripting",
     "alarms"
   ],
-  "version": "0.0.4"
+  "version": "0.0.5"
 }
